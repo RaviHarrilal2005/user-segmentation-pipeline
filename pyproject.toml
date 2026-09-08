@@ -1,0 +1,34 @@
+[project]
+name = "user-segmentation-pipeline"
+version = "0.1.0"
+description = "Governed batch user segmentation with right-sized sklearn modeling"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.2",
+  "scikit-learn>=1.5",
+  "pyarrow>=16",
+]
+
+[project.scripts]
+segmentation-local = "user_segmentation.run:main"
+segmentation-job = "user_segmentation.databricks.job:main"
+
+[project.optional-dependencies]
+tracking = ["mlflow>=2.14"]
+# Only the Spark/Delta layer needs these; the modelling package does not.
+# setuptools<82 supplies the distutils shim pyspark 3.5 still imports on Python 3.12+.
+spark = ["pyspark>=3.5,<4", "delta-spark>=3.2,<4", "setuptools<82"]
+dev = ["pytest>=8.0", "ruff>=0.5", "pyyaml>=6.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning:pyspark.*"]
+
+[tool.ruff]
+line-length = 100
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"

@@ -1,0 +1,34 @@
+# Databricks Asset Bundle for the user-segmentation pipeline.
+#
+# Deploy:   databricks bundle deploy -t dev
+# Run:      databricks bundle run segmentation_nightly -t dev
+bundle:
+  name: user-segmentation-pipeline
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog holding the segmentation tables
+    default: main
+  schema:
+    description: Schema holding the segmentation tables
+    default: segmentation
+  alert_email:
+    description: Address notified on task failure or a rejected segmentation
+    default: ravid3105@gmail.com
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      schema: segmentation_dev
+  prod:
+    mode: production
+    variables:
+      schema: segmentation
+    # Production runs are owned by a service principal, not by whoever deployed last.
+    run_as:
+      service_principal_name: ${var.service_principal}

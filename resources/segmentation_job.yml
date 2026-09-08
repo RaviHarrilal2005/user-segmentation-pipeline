@@ -1,0 +1,76 @@
+resources:
+  jobs:
+    segmentation_nightly:
+      name: "[${bundle.target}] user segmentation"
+      description: >-
+        Point-in-time feature snapshot in Spark, single-node sklearn clustering,
+        governed publication onto Delta. The 15-minute figure is an operational
+        completion budget ahead of the BI refresh, not a throughput claim.
+
+      schedule:
+        # 02:15 UTC, after the events table's nightly compaction settles.
+        quartz_cron_expression: "0 15 2 * * ?"
+        timezone_id: UTC
+        pause_status: ${var.schedule_pause}
+
+      # A rejected segmentation exits 2 and fails the task on purpose: a run that
+      # cannot clear its gates must page someone, not quietly serve yesterday's labels.
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+        no_alert_for_skipped_runs: false
+
+      # One run at a time. Two concurrent runs would race the run manifest.
+      max_concurrent_runs: 1
+
+      tasks:
+        - task_key: segment
+          job_cluster_key: segmentation
+          python_wheel_task:
+            package_name: user_segmentation
+            entry_point: segmentation-job
+            parameters:
+              - "--events"
+              - "${var.catalog}.${var.schema}.silver_events"
+              - "--feature-snapshots"
+              - "${var.catalog}.${var.schema}.feature_snapshots"
+              - "--history"
+              - "${var.catalog}.${var.schema}.segment_history"
+              - "--manifest"
+              - "${var.catalog}.${var.schema}.segment_run_manifest"
+              - "--current"
+              - "${var.catalog}.${var.schema}.current_segments"
+              - "--as-of-date"
+              - "{{job.trigger.time.iso_date}}"
+          libraries:
+            - whl: ../dist/*.whl
+          # A transient cluster failure is worth retrying; a rejected segmentation
+          # is not, and exits non-zero for a reason.
+          max_retries: 1
+          min_retry_interval_millis: 300000
+          retry_on_timeout: false
+
+      job_clusters:
+        - job_cluster_key: segmentation
+          new_cluster:
+            spark_version: "15.4.x-cpu-ml-scala2.12"
+            node_type_id: ${var.node_type}
+            # Two workers prepare the event layer. The clustering itself runs on the
+            # driver, so the driver is the larger machine, not the worker pool.
+            num_workers: 2
+            driver_node_type_id: ${var.driver_node_type}
+            spark_conf:
+              # Parity with the pandas builder depends on UTC date arithmetic.
+              spark.sql.session.timeZone: UTC
+              spark.databricks.delta.schema.autoMerge.enabled: "false"
+            data_security_mode: SINGLE_USER
+
+variables:
+  node_type:
+    default: m5d.large
+  driver_node_type:
+    default: m5d.xlarge
+  service_principal:
+    default: ""
+  schedule_pause:
+    default: PAUSED
