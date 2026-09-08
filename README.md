@@ -4,7 +4,9 @@ This is a governed **batch** segmentation project. It deliberately separates sca
 
 ## Promotion contract
 
-No candidate becomes a campaign-targetable segment merely for having a silhouette score. A KMeans candidate must pass the configured silhouette, bootstrap ARI, minimum-cluster-share, and maximum-cluster-share gates. It then requires an approved business validation result (for example, campaign lift or retention differentiation) before registry promotion. GMM is logged as a challenger, not co-published as a second ambiguous segment ID.
+No candidate becomes a campaign-targetable segment merely for having a silhouette score. A candidate must pass silhouette, held-out stability, minimum- and maximum-cluster-share, and baseline gates -- the last rejecting any clustering that merely reproduces a spend-quantile cut. It then requires an approved business validation result (campaign lift, retention differentiation) before registry promotion.
+
+KMeans and GMM compete as genuine challengers: each picks its own k on its own criterion (silhouette for KMeans, BIC for GMM), and the finalists are separated on algorithm-neutral ground. Exactly one champion reaches the serving table -- never two segment IDs per user.
 
 ## Local setup
 
@@ -22,3 +24,32 @@ Run a snapshot locally with:
 .venv/bin/python -m user_segmentation.run \
   --events /path/to/events.parquet --as-of-date 2026-09-08 --output ./output
 ```
+
+
+## Spark / Delta layer
+
+```bash
+.venv/bin/python -m pip install -e '.[dev,tracking,spark]'
+JAVA_HOME=/opt/homebrew/opt/openjdk@17 .venv/bin/python -m pytest
+```
+
+`user_segmentation.databricks` holds the production path: schema contracts and
+`feature_snapshot_id`, the Spark feature builder, bot filtering, Delta publication, and
+the job driver. `tests/test_spark_parity.py` asserts the Spark and pandas builders
+produce identical snapshots, which is what keeps the two implementations honest.
+
+Publication is two-phase. `segment_history` is append-only and authoritative; a run is
+servable only once its `run_id` reaches `segment_run_manifest`; `current_segments` is a
+derived materialisation rebuilt idempotently. A run that dies before its commit is
+never served.
+
+Deploy with the asset bundle:
+
+```bash
+databricks bundle validate -t dev
+databricks bundle deploy -t dev
+databricks bundle run segmentation_nightly -t dev
+```
+
+The nightly schedule ships `PAUSED`; set the `schedule_pause` variable to `UNPAUSED`
+when the workspace and tables exist.

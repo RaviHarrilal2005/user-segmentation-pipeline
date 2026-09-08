@@ -133,3 +133,16 @@ def test_champion_is_chosen_between_finalists_on_neutral_ground():
     ).iloc[0]
     assert result.assignments.model_algorithm.iloc[0] == champion.algorithm
     assert result.assignments.model_k.iloc[0] == champion.k
+
+
+def test_high_value_tail_is_flagged_alongside_the_cluster():
+    """The log transform flattens whales on purpose; targeting still needs to find them."""
+    result = train_and_select(_archetypes(), _config(high_value_percentile=0.90))
+    assignments = result.assignments
+    assert assignments.high_value_tail.sum() > 0
+    assert assignments.high_value_tail.sum() < len(assignments) * 0.2
+    threshold = assignments.high_value_threshold_usd.iloc[0]
+    flagged = _archetypes().set_index("user_id").loc[
+        assignments[assignments.high_value_tail].user_id, "total_spend_usd"
+    ]
+    assert (flagged >= threshold).all()

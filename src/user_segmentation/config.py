@@ -17,6 +17,9 @@ class SegmentationConfig:
     min_stability_ari: float = 0.60
     # Above this agreement with a plain spend-quantile cut the model adds nothing.
     max_baseline_ari: float = 0.80
+    # Spend percentile above which a user is flagged for profiling, independent
+    # of which cluster they land in.
+    high_value_percentile: float = 0.95
     algorithms: tuple[str, ...] = ("kmeans", "gmm")
     feature_columns: tuple[str, ...] = field(
         default=(

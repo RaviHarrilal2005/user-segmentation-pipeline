@@ -264,6 +264,15 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
             "Every cluster lands in one spend/recency cell: the split carries no business meaning.",
         )
     assignments["segment_label"] = segment_label
+    # An explicit tail flag, carried alongside the cluster rather than inside it.
+    # Compressing spend keeps whales from dominating the geometry, which is correct
+    # for clustering and wrong for targeting; the flag restores what the transform
+    # deliberately flattened, without letting it distort the segmentation.
+    tail_threshold = float(clean["total_spend_usd"].quantile(config.high_value_percentile))
+    assignments["high_value_tail"] = (
+        clean["total_spend_usd"].to_numpy() >= tail_threshold
+    )
+    assignments["high_value_threshold_usd"] = tail_threshold
     assignments["model_algorithm"] = chosen.algorithm
     assignments["model_k"] = int(chosen.k)
     assignments["segment_mapping_version"] = SEGMENT_MAPPING_VERSION
