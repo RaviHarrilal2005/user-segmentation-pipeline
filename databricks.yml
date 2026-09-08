@@ -16,8 +16,10 @@ variables:
     description: Schema holding the segmentation tables
     default: segmentation
   alert_email:
-    description: Address notified on task failure or a rejected segmentation
-    default: ravid3105@gmail.com
+    description: >-
+      Address notified on task failure or a rejected segmentation. Deliberately has
+      no default: set it per target (or via DATABRICKS_BUNDLE_VAR_alert_email) so no
+      personal address is committed to the repository.
 
 targets:
   dev:

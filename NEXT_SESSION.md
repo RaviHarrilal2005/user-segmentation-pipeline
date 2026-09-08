@@ -8,15 +8,15 @@ The project is a deliberately right-sized batch segmentation reference, not a di
 
 - Tests: `46 passed` as of this handoff (22 of them Spark/Delta).
 - Lint: `ruff check .` passes.
-- Python environment: `/Users/raviharrilal/Projects/.venv`.
-- Project root: `/Users/raviharrilal/Projects/user-segmentation-pipeline`.
+- Python environment: the `.venv` beside the project directory.
+- Project root: this repository.
 - The original initial implementation is backed up at `/tmp/seg/codex_original/` (temporary location; do not rely on it persisting).
 
 Run verification (the Spark tests need `JAVA_HOME`; Homebrew's openjdk@17 is not on PATH):
 
 ```bash
-JAVA_HOME=/opt/homebrew/opt/openjdk@17 /Users/raviharrilal/Projects/.venv/bin/python -m pytest -q
-/Users/raviharrilal/Projects/.venv/bin/python -m ruff check .
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q
+../.venv/bin/python -m ruff check .
 ```
 
 Local toolchain added this session: `openjdk@17` (Homebrew formula, no sudo), `pyspark==3.5.3`,
@@ -86,7 +86,7 @@ on Python 3.13.
 ## Databricks tooling already installed
 
 - CLI: `databricks` version `1.15.0`.
-- Local read-only MCP server: `/Users/raviharrilal/Projects/databricks-mcp-server/server.py`.
+- Local read-only MCP server: `databricks-mcp-server/server.py`, alongside this repository.
 - Registered in Codex and Claude Desktop configuration; restart those clients to load it.
 - It has no authenticated workspace yet. Ravi must run:
 
