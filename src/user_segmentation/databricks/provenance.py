@@ -1,0 +1,85 @@
+"""What a published run must carry to be explainable a year from now.
+
+An input Delta version alone is meaningless without the table it counts versions of,
+and a feature snapshot is not reproducible unless the code and configuration that
+built it are pinned alongside the data. This record is written into the run manifest,
+so every served segment can be traced to the exact inputs, rule versions, and build
+that produced it.
+"""
+
+import hashlib
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from ..config import SegmentationConfig
+from .features_spark import BOT_POLICY_VERSION
+from .schema import EVENT_SCHEMA_VERSION, FEATURE_VERSION
+
+
+def code_version() -> str:
+    """Best-effort build identity. Never raises; an unknown build is still recorded."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
+            timeout=5, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            dirty = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
+                timeout=5, check=False,
+            )
+            suffix = "-dirty" if dirty.stdout.strip() else ""
+            return result.stdout.strip() + suffix
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def config_digest(config: SegmentationConfig) -> str:
+    """Stable hash of every knob that can change a result."""
+    payload = "|".join(f"{k}={v}" for k, v in sorted(asdict(config).items()))
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class RunProvenance:
+    source_table: str
+    source_delta_version: int
+    event_schema_version: str
+    feature_version: str
+    lookback_days: int
+    feature_columns: str
+    bot_filter_version: str
+    events_excluded_by_bot_filter: int
+    users_excluded_by_bot_filter: int
+    code_version: str
+    config_digest: str
+    artifact_uri: str
+
+    @classmethod
+    def build(
+        cls,
+        config: SegmentationConfig,
+        source_table: str,
+        source_delta_version: int,
+        events_excluded: int,
+        users_excluded: int,
+        artifact_uri: str = "",
+    ) -> "RunProvenance":
+        return cls(
+            source_table=source_table,
+            source_delta_version=source_delta_version,
+            event_schema_version=EVENT_SCHEMA_VERSION,
+            feature_version=FEATURE_VERSION,
+            lookback_days=config.lookback_days,
+            feature_columns=",".join(config.feature_columns),
+            bot_filter_version=BOT_POLICY_VERSION,
+            events_excluded_by_bot_filter=events_excluded,
+            users_excluded_by_bot_filter=users_excluded,
+            code_version=code_version(),
+            config_digest=config_digest(config),
+            artifact_uri=artifact_uri,
+        )

@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from .provenance import RunProvenance
+
 
 @dataclass(frozen=True)
 class TablePaths:
@@ -44,14 +46,34 @@ def _table_exists(spark: SparkSession, path: str) -> bool:
     return DeltaTable.isDeltaTable(spark, path)
 
 
+def _run_already_committed(spark: SparkSession, paths: TablePaths, run_id: str) -> bool:
+    if not _table_exists(spark, paths.manifest):
+        return False
+    return (
+        spark.read.format("delta").load(paths.manifest)
+        .where(F.col("run_id") == F.lit(run_id))
+        .limit(1)
+        .count()
+        > 0
+    )
+
+
 def publish_run(
     spark: SparkSession,
     assignments: DataFrame,
     paths: TablePaths,
     run_id: str,
     feature_snapshot_id: str,
+    provenance: RunProvenance,
 ) -> str:
-    """Append a run to history, commit it in the manifest, then refresh serving."""
+    """Append a run to history, commit it in the manifest, then refresh serving.
+
+    `run_id` is the idempotency key.  Delta resolves append conflicts optimistically,
+    so two racing jobs can both land history rows; refusing a run_id that is already
+    committed keeps the manifest single-valued and makes a retry safe to issue.
+    """
+    if _run_already_committed(spark, paths, run_id):
+        raise ValueError(f"run_id {run_id} is already committed; issue a new run_id to republish")
     if assignments.limit(1).count() == 0:
         raise ValueError("Refusing to publish an empty segmentation")
     distinct_users = assignments.select("user_id").distinct().count()
@@ -75,10 +97,22 @@ def publish_run(
     manifest_row = spark.createDataFrame(
         [(run_id, feature_snapshot_id, str(first["as_of_date"]), str(first["model_algorithm"]),
           int(first["model_k"]), str(first["segment_mapping_version"]), int(row_count),
-          published_at, "complete")],
+          published_at, "complete",
+          provenance.source_table, provenance.source_delta_version,
+          provenance.event_schema_version, provenance.feature_version,
+          provenance.lookback_days, provenance.feature_columns,
+          provenance.bot_filter_version, provenance.events_excluded_by_bot_filter,
+          provenance.users_excluded_by_bot_filter, provenance.code_version,
+          provenance.config_digest, provenance.artifact_uri)],
         schema=("run_id string, feature_snapshot_id string, as_of_date string, "
                 "model_algorithm string, model_k int, segment_mapping_version string, "
-                "row_count int, published_at timestamp, status string"),
+                "row_count int, published_at timestamp, status string, "
+                "source_table string, source_delta_version int, "
+                "event_schema_version string, feature_version string, "
+                "lookback_days int, feature_columns string, "
+                "bot_filter_version string, events_excluded_by_bot_filter int, "
+                "users_excluded_by_bot_filter int, code_version string, "
+                "config_digest string, artifact_uri string"),
     )
     _append(manifest_row, paths.manifest)
     # ------------------------------------------------------------------------
@@ -106,6 +140,9 @@ def rebuild_current(spark: SparkSession, paths: TablePaths) -> str | None:
     run_id = latest_complete_run(spark, paths)
     if run_id is None:
         return None
+    # Serving is the newest COMPLETE run as a whole, never each user's latest history
+    # row: a run that legitimately drops users would otherwise leave their stale
+    # assignments behind and mix two cohorts in one table.
     served = (
         spark.read.format("delta").load(paths.history).where(F.col("run_id") == F.lit(run_id))
     )

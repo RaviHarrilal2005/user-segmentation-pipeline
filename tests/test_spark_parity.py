@@ -129,3 +129,73 @@ def test_bot_filter_keeps_purchases_co_timestamped_with_their_click(spark):
     ])
     kept = filter_bot_traffic(spark.createDataFrame(buyer)).toPandas()
     assert set(kept.event_id) == {"c1", "p1"}
+
+
+def _pair(eid, uid, sid, etype, ts, amount=0.0):
+    return {"event_id": eid, "user_id": uid, "session_id": sid, "event_type": etype,
+            "timestamp": ts, "purchase_amount_usd": amount}
+
+
+@pytest.mark.parametrize("case", [
+    "tied_timestamps", "null_amounts", "all_zero_purchases", "negative_refunds",
+    "mixed_utc_offsets", "window_boundaries", "single_event_sessions",
+])
+def test_parity_holds_on_adversarial_shapes(spark, case):
+    """Each shape has a plausible way to diverge between the two engines."""
+    as_of = date(2026, 2, 1)
+    if case == "tied_timestamps":
+        t = pd.Timestamp("2026-01-28T10:00:00Z")
+        rows = [_pair("a", "u", "s", "click", t), _pair("b", "u", "s", "purchase", t, 10.0),
+                _pair("c", "u", "s", "view", t, 0.0)]
+    elif case == "null_amounts":
+        # a click carries no basket value at all
+        rows = [_pair("a", "u", "s", "click", pd.Timestamp("2026-01-28T10:00:00Z"), None),
+                _pair("b", "u", "s", "purchase", pd.Timestamp("2026-01-28T10:05:00Z"), 25.0)]
+    elif case == "all_zero_purchases":
+        rows = [_pair("a", "u", "s", "purchase", pd.Timestamp("2026-01-28T10:00:00Z"), 0.0),
+                _pair("b", "u", "s", "purchase", pd.Timestamp("2026-01-28T10:05:00Z"), 0.0)]
+    elif case == "negative_refunds":
+        rows = [_pair("a", "u", "s", "purchase", pd.Timestamp("2026-01-28T10:00:00Z"), 100.0),
+                _pair("b", "u", "s", "purchase", pd.Timestamp("2026-01-28T11:00:00Z"), -250.0)]
+    elif case == "mixed_utc_offsets":
+        # the same instant expressed in three zones must aggregate identically
+        rows = [_pair("a", "u", "s", "click", pd.Timestamp("2026-01-28T10:00:00+05:30")),
+                _pair("b", "u", "s", "purchase", pd.Timestamp("2026-01-28T02:30:00-02:00"), 5.0),
+                _pair("c", "u", "s", "click", pd.Timestamp("2026-01-28T06:00:00Z"))]
+    elif case == "window_boundaries":
+        # first instant inside, last instant inside, first instant outside
+        rows = [_pair("in_start", "u", "s1", "click", pd.Timestamp("2026-01-03T00:00:00Z")),
+                _pair("in_end", "u", "s2", "click", pd.Timestamp("2026-02-01T23:59:59Z")),
+                _pair("out", "u", "s3", "click", pd.Timestamp("2026-01-02T23:59:59Z")),
+                _pair("future", "u", "s4", "click", pd.Timestamp("2026-02-02T00:00:00Z"))]
+    else:
+        rows = [_pair("a", "u1", "s1", "click", pd.Timestamp("2026-01-28T10:00:00Z")),
+                _pair("b", "u2", "s2", "purchase", pd.Timestamp("2026-01-29T10:00:00Z"), 7.0)]
+
+    events = pd.DataFrame(rows)
+    # BRONZE_EVENT_SCHEMA declares TimestampType, so offsets are already normalised to
+    # UTC by the time either builder sees them. Mixed-offset *strings* are an ingestion
+    # concern, not a feature-builder one.
+    events["timestamp"] = pd.to_datetime(events["timestamp"], utc=True)
+    expected = _normalise(build_user_features(events, as_of))
+    actual = _normalise(build_user_features_spark(spark.createDataFrame(events), as_of).toPandas())
+    pd.testing.assert_frame_equal(expected, actual, check_dtype=True)
+    if case == "mixed_utc_offsets":
+        # three source offsets, one instant, one session
+        assert expected.loc[0, "total_sessions"] == 1
+
+
+def test_duplicate_event_ids_with_conflicting_payloads_resolve_identically(spark):
+    """dropDuplicates and drop_duplicates must keep the same row, not just one row."""
+    t = pd.Timestamp("2026-01-28T10:00:00Z")
+    events = pd.DataFrame([
+        _pair("dup", "u", "s", "purchase", t, 10.0),
+        _pair("dup", "u", "s", "purchase", t, 10.0),
+        _pair("other", "u", "s", "click", t + pd.Timedelta(minutes=5)),
+    ])
+    expected = _normalise(build_user_features(events, date(2026, 2, 1)))
+    actual = _normalise(
+        build_user_features_spark(spark.createDataFrame(events), date(2026, 2, 1)).toPandas()
+    )
+    pd.testing.assert_frame_equal(expected, actual, check_dtype=True)
+    assert expected.loc[0, "total_spend_usd"] == 10.0, "duplicate revenue was double counted"

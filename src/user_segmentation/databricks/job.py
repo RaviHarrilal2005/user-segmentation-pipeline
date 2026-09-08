@@ -18,6 +18,7 @@ from pyspark.sql import functions as F
 from ..config import SegmentationConfig
 from ..modeling import train_and_select
 from .features_spark import build_user_features_spark, filter_bot_traffic
+from .provenance import RunProvenance
 from .publish_delta import TablePaths, publish_run
 from .schema import FEATURE_VERSION, feature_snapshot_id
 
@@ -40,9 +41,17 @@ def source_delta_version(spark: SparkSession, path: str) -> int:
     return int(DeltaTable.forPath(spark, path).history(1).collect()[0]["version"])
 
 
+@dataclass(frozen=True)
+class BotFilterAudit:
+    """What the bot rule removed. Unrecorded exclusions are invisible selection bias."""
+
+    events_excluded: int
+    users_excluded: int
+
+
 def build_snapshot(
     spark: SparkSession, paths: JobPaths, config: SegmentationConfig
-) -> tuple[str, DataFrame]:
+) -> tuple[str, DataFrame, BotFilterAudit]:
     """Write an immutable feature snapshot and return its identity.
 
     The snapshot is written once per (as_of_date, lookback, feature version, input
@@ -53,9 +62,15 @@ def build_snapshot(
     snapshot_id = feature_snapshot_id(config.as_of_date, config.lookback_days, version)
 
     events = spark.read.format("delta").option("versionAsOf", version).load(paths.events)
-    features = build_user_features_spark(
-        filter_bot_traffic(events), config.as_of_date, config.lookback_days
+    kept = filter_bot_traffic(events).cache()
+    audit = BotFilterAudit(
+        events_excluded=events.count() - kept.count(),
+        users_excluded=(
+            events.select("user_id").distinct().count()
+            - kept.select("user_id").distinct().count()
+        ),
     )
+    features = build_user_features_spark(kept, config.as_of_date, config.lookback_days)
     (
         features.withColumn("feature_snapshot_id", F.lit(snapshot_id))
         .write.format("delta").mode("overwrite")
@@ -63,11 +78,11 @@ def build_snapshot(
         .partitionBy("feature_snapshot_id")
         .save(paths.feature_snapshots)
     )
-    return snapshot_id, features
+    return snapshot_id, features, audit
 
 
 def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) -> int:
-    snapshot_id, features = build_snapshot(spark, paths, config)
+    snapshot_id, features, audit = build_snapshot(spark, paths, config)
 
     population = features.count()
     if population > MAX_DRIVER_POPULATION:
@@ -83,10 +98,23 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
         print(f"  {result.rejection_reason}")
         return 2
 
-    run_id = publish_run(
-        spark, spark.createDataFrame(result.assignments), paths.tables, str(uuid4()), snapshot_id
+    provenance = RunProvenance.build(
+        config,
+        source_table=paths.events,
+        source_delta_version=source_delta_version(spark, paths.events),
+        events_excluded=audit.events_excluded,
+        users_excluded=audit.users_excluded,
     )
-    print(f"PUBLISHED run_id={run_id} feature_snapshot_id={snapshot_id}")
+    run_id = publish_run(
+        spark, spark.createDataFrame(result.assignments), paths.tables,
+        str(uuid4()), snapshot_id, provenance,
+    )
+    print(
+        f"PUBLISHED run_id={run_id} feature_snapshot_id={snapshot_id} "
+        f"code_version={provenance.code_version} "
+        f"bot_filter={provenance.bot_filter_version} "
+        f"excluded_events={audit.events_excluded} excluded_users={audit.users_excluded}"
+    )
     return 0
 
 
