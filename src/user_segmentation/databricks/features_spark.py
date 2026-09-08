@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
-BOT_POLICY_VERSION = "1.0.0"
+BOT_POLICY_VERSION = "1.1.0"  # 1.1.0: median inter-event gap, not minimum
 
 
 def filter_bot_traffic(

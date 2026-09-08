@@ -3,7 +3,7 @@
 Each test names a crash point or a race and asserts what a campaign reader sees.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
@@ -11,6 +11,8 @@ import pytest
 pytest.importorskip("pyspark")
 from pyspark.sql import functions as F
 
+from user_segmentation.config import SegmentationConfig
+from user_segmentation.databricks.provenance import RunProvenance
 from user_segmentation.databricks.publish_delta import (
     TablePaths,
     latest_complete_run,
@@ -18,6 +20,17 @@ from user_segmentation.databricks.publish_delta import (
     read_current,
     rebuild_current,
 )
+
+
+def _provenance(**kw) -> RunProvenance:
+    base = {
+        "config": SegmentationConfig(as_of_date=date(2026, 2, 1)),
+        "source_table": "main.seg.silver_events",
+        "source_delta_version": 7,
+        "events_excluded": 12,
+        "users_excluded": 1,
+    }
+    return RunProvenance.build(**{**base, **kw})
 
 
 def _paths(tmp_path) -> TablePaths:
@@ -38,8 +51,8 @@ def _assignments(spark, as_of: str, labels: list[str], k: int = 3):
 
 def test_serving_table_holds_one_row_per_user_after_repeated_runs(spark, tmp_path):
     paths = _paths(tmp_path)
-    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1")
-    publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths, "r2", "snap2")
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1", _provenance())
+    publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths, "r2", "snap2", _provenance())
 
     served = read_current(spark, paths).toPandas()
     assert len(served) == 2
@@ -53,7 +66,7 @@ def test_serving_table_holds_one_row_per_user_after_repeated_runs(spark, tmp_pat
 def test_a_run_that_dies_before_its_commit_is_never_served(spark, tmp_path):
     """Crash between the history append and the manifest append."""
     paths = _paths(tmp_path)
-    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1")
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1", _provenance())
 
     # simulate the partial run: history rows land, the commit never does
     (_assignments(spark, "2026-02-02", ["WRONG", "WRONG"])
@@ -74,8 +87,8 @@ def test_a_run_that_dies_before_its_commit_is_never_served(spark, tmp_path):
 def test_rebuild_after_a_crash_past_the_commit_point_is_idempotent(spark, tmp_path):
     """Crash between the manifest append and the serving refresh."""
     paths = _paths(tmp_path)
-    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1")
-    publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths, "r2", "snap2")
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r1", "snap1", _provenance())
+    publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths, "r2", "snap2", _provenance())
 
     before = read_current(spark, paths).toPandas().sort_values("user_id").reset_index(drop=True)
     for _ in range(3):
@@ -89,7 +102,7 @@ def test_concurrent_appends_do_not_lose_a_run(spark, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
     paths = _paths(tmp_path)
-    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r0", "snap0")
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths, "r0", "snap0", _provenance())
 
     def append(tag: str) -> None:
         (_assignments(spark, f"2026-02-{tag}", ["A", "B"])
@@ -112,7 +125,48 @@ def test_refuses_duplicate_users_and_empty_runs(spark, tmp_path):
         _assignments(spark, "2026-02-01", ["High", "Low"])
     )
     with pytest.raises(ValueError, match="duplicate user_id"):
-        publish_run(spark, doubled, paths, "r1", "snap1")
+        publish_run(spark, doubled, paths, "r1", "snap1", _provenance())
     empty = _assignments(spark, "2026-02-01", ["High", "Low"]).where(F.lit(False))
     with pytest.raises(ValueError, match="empty"):
-        publish_run(spark, empty, paths, "r2", "snap2")
+        publish_run(spark, empty, paths, "r2", "snap2", _provenance())
+
+
+def test_manifest_binds_full_provenance_not_just_a_delta_version(spark, tmp_path):
+    """A Delta version is meaningless without the table, code, and config behind it."""
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "r1", "snap1", _provenance())
+    manifest = spark.read.format("delta").load(paths.manifest).toPandas().iloc[0]
+    assert manifest.source_table == "main.seg.silver_events"
+    assert manifest.source_delta_version == 7
+    assert manifest.feature_columns.startswith("total_sessions")
+    assert manifest.bot_filter_version and manifest.event_schema_version
+    assert manifest.events_excluded_by_bot_filter == 12
+    assert manifest.code_version, "build identity was not recorded"
+    assert len(manifest.config_digest) == 16
+
+
+def test_a_committed_run_id_cannot_be_republished(spark, tmp_path):
+    """run_id is the idempotency key, so a retry is safe to issue."""
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "r1", "snap1", _provenance())
+    with pytest.raises(ValueError, match="already committed"):
+        publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths,
+                    "r1", "snap1", _provenance())
+    served = read_current(spark, paths).toPandas()
+    assert set(served.as_of_date) == {"2026-02-01"}
+
+
+def test_serving_is_a_whole_run_not_each_users_latest_row(spark, tmp_path):
+    """A run that drops users must not leave their stale assignments behind."""
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "r1", "snap1", _provenance())
+    # the next run legitimately covers only u1 (u2 churned out of the window)
+    shrunk = _assignments(spark, "2026-02-02", ["Low", "High"]).where(F.col("user_id") == "u1")
+    publish_run(spark, shrunk, paths, "r2", "snap2", _provenance())
+
+    served = read_current(spark, paths).toPandas()
+    assert set(served.user_id) == {"u1"}, "a stale cohort leaked into serving"
+    assert set(served.run_id) == {"r2"}
