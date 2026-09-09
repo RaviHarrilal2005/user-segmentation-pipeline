@@ -97,6 +97,10 @@ on Python 3.13.
    before campaign publication, but product must still define and measure held-out campaign lift,
    conversion/retention differentiation, or incremental predictive value against an explicit
    spend-tier baseline before it can issue that approval.
+   `business_validation.py` now implements those offline criteria for public or synthetic outcome
+   data. Its synthetic 120-user demonstration approved with a 65.0-point future-outcome spread,
+   51.6-point lower interval bound, and 0.321 AUC lift over spend tiers; this validates the gate's
+   mechanics, not causal business impact.
 2. **Feature policy requires product ownership.** Decide whether `total_spend_usd` means net
    revenue (including refunds) or gross purchases plus an explicit refund feature. The signed
    transform preserves negative values but does not resolve the semantic choice.

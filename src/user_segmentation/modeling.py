@@ -90,10 +90,11 @@ def _preprocessor() -> Pipeline:
     return Pipeline([("signed_log1p", SignedLog1p()), ("scale", StandardScaler())])
 
 
-def _fit(algorithm: str, k: int, seed: int, Z: np.ndarray):
+def _fit(algorithm: str, k: int, seed: int, Z: np.ndarray, *, stability_fit: bool = False):
+    """Fit a candidate; held-out resamples need one seeded fit, not exhaustive restarts."""
     if algorithm == "kmeans":
-        return KMeans(n_clusters=k, n_init=30, random_state=seed).fit(Z)
-    return GaussianMixture(n_components=k, n_init=5, random_state=seed).fit(Z)
+        return KMeans(n_clusters=k, n_init=1 if stability_fit else 30, random_state=seed).fit(Z)
+    return GaussianMixture(n_components=k, n_init=1 if stability_fit else 5, random_state=seed).fit(Z)
 
 
 def _predict(model, Z: np.ndarray) -> np.ndarray:
@@ -121,7 +122,9 @@ def _stability_ari(
     for _ in range(runs):
         rows = rng.choice(n, size=half, replace=False)
         held_out = np.setdiff1d(np.arange(n), rows, assume_unique=False)
-        model = _fit(algorithm, k, int(rng.integers(2**31 - 1)), X[rows])
+        model = _fit(
+            algorithm, k, int(rng.integers(2**31 - 1)), X[rows], stability_fit=True
+        )
         fits.append((_predict(model, X), held_out))
     scores = []
     for (labels_a, out_a), (labels_b, out_b) in combinations(fits, 2):
