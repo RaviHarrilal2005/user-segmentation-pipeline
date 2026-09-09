@@ -6,7 +6,7 @@ Last updated: 2026-09-09
 
 The project is a deliberately right-sized batch segmentation reference, not a distributed ML demo. Delta/Spark is intended for governed event ingestion and feature snapshots; sklearn is intended for the roughly 100k-row per-user modeling population.
 
-- Tests: `49 passed` (full suite, Spark included). Spark needs unsandboxed local
+- Tests: `58 passed` (full suite, Spark included). Spark needs unsandboxed local
   socket access to start Py4J.
 - Lint: `ruff check .` passes.
 - Python environment: the `.venv` beside the project directory.
@@ -90,6 +90,19 @@ on Python 3.13.
      timings so the next run can identify whether Spark preparation or candidate fitting is the
      bottleneck before tuning defaults or changing compute.
 
+8. **A wheel now carries its own build identity.** The first workspace run published
+   `code_version=unknown`: `provenance.code_version` shells out to `git rev-parse` against the
+   installed package directory, which finds nothing in a wheel, so the field was blank in exactly
+   the environment the audit trail exists for. `_build/backend.py` is an in-tree PEP 517 wrapper
+   around setuptools that writes the build's git sha (with a `-dirty` suffix for an unclean tree)
+   into a generated `user_segmentation/_build_info.py`; `code_version` prefers live git and falls
+   back to that stamp, so a checkout reports its real state and a wheel reports the build it came
+   from. The 2026-09-09 run published `code_version=31d0019` where the 2026-09-08 run before it
+   published `unknown`, and both rows are still in `segment_run_manifest`. The generated module is
+   a build artifact and is gitignored. Any packaging change that bypasses the PEP 517 backend --
+   vendoring the source into a notebook, say -- takes the stamp with it and silently restores
+   `unknown`.
+
 ## Important unresolved issues
 
 1. **No business-outcome gate.** The spend-quantile ARI gate is a smoke alarm; an uneven monotonic
@@ -104,36 +117,32 @@ on Python 3.13.
 2. **Feature policy requires product ownership.** Decide whether `total_spend_usd` means net
    revenue (including refunds) or gross purchases plus an explicit refund feature. The signed
    transform preserves negative values but does not resolve the semantic choice.
-3. **Late-arrival correction is deliberately broad.** The job now recomputes every previously
-   completed `as_of_date` in a seven-day correction horizon, oldest first, then processes the
-   scheduled date. That creates new immutable snapshots and keeps `current_segments` pinned to the
-   newest `as_of_date`, even when a historical correction publishes last. Silver has no trustworthy
-   arrival timestamp, so it cannot yet target only changed dates/users; outside the horizon, an
-   operator must request a manual backfill.
-4. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, the
-   `UNPAUSED` schedule, and MLflow experiment/registry wiring are all still untested. The run was
-   driven with explicit `--python-params`; the scheduled parameterisation
+3. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, the
+   `UNPAUSED` schedule, and MLflow experiment/registry wiring are all still untested. Every run so
+   far was driven with explicit `--python-params`; the scheduled parameterisation
    (`{{job.trigger.time.iso_date}}`) has never fired. The compute is Free-Edition-shaped
    serverless, so cluster sizing behaviour on a paid workspace is also unobserved.
-5. **`code_version` is stamped into the wheel, but only `dev` has proved it.** `_build/backend.py`
-   is an in-tree PEP 517 wrapper around setuptools that writes the build's git sha (with a
-   `-dirty` suffix for an unclean tree) into a generated `user_segmentation/_build_info.py`.
-   `code_version` prefers live git and falls back to that stamp, so a checkout reports its real
-   state and a wheel reports the build it came from; the earlier `code_version=unknown` in the
-   manifest is gone. The generated module is a build artifact and is gitignored. Any packaging
-   change that bypasses the PEP 517 backend -- vendoring the source into a notebook, say -- takes
-   the stamp with it and silently restores `unknown`.
-6. **Correction-horizon cost and availability policy.** `backfill_as_of_dates` now compares each
+4. **Correction-horizon cost and availability policy.** `backfill_as_of_dates` compares each
    candidate date's raw event-window multiset at the current Delta version with the version recorded
    by its latest complete manifest row, and skips byte-identical windows. If Delta retention has
    vacuumed the old version (or it otherwise cannot be compared), it corrects conservatively. A
    rejected historical correction is logged and does not block the scheduled date: a historical gate
-   result must not silently leave serving on yesterday's cohort. This still reads two Spark windows
-   per changed-version candidate and treats rows outside the timestamp window as irrelevant; because
-   bot filtering is session-global, a late event outside a window but in a session inside it can in
-   principle change bot classification without being detected. Add reliable arrival semantics or
-   make bot filtering window-local before claiming this is a complete dependency detector.
-8. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
+   result must not silently leave serving on yesterday's cohort.
+   Proved on the workspace: the 2026-09-09 run logged `CORRECTION_SKIPPED as_of_date=2026-09-08
+   reason=unchanged_event_window source_delta_version=0` and performed one model selection instead
+   of two, and serving stayed on 2026-09-09 across two runs published seventeen minutes apart for
+   the same `as_of_date`, so the same-date tie-break on `published_at` holds against real Delta
+   tables and not only in tests.
+   It is still not a complete dependency detector. It reads two Spark windows per changed-version
+   candidate and treats rows outside the timestamp window as irrelevant; because bot filtering is
+   session-global, a late event outside a window but in a session inside it can change bot
+   classification without being detected. Add reliable arrival semantics or make bot filtering
+   window-local before claiming otherwise.
+5. **End-to-end runtime is outside the operating budget.** The instrumented run measured
+   17m19s against the 15-minute completion budget the job description claims. The budget is an
+   operational commitment ahead of the BI refresh, so either the runtime comes down or the claim
+   in `resources/segmentation_job.yml` stops being made.
+6. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
    genuinely independent drivers. `max_concurrent_runs: 1` in the job definition is what
    actually prevents concurrent runs today.
