@@ -26,6 +26,8 @@ targets:
     mode: development
     default: true
     variables:
+      # Verified against the authenticated workspace. `main` is not a catalog there.
+      catalog: workspace
       schema: segmentation_dev
   prod:
     mode: production

@@ -37,6 +37,16 @@ def test_serving_table_holds_one_row_per_user_after_repeated_runs(tmp_path: Path
     assert kept.run_id.nunique() == 2
 
 
+def test_a_late_historical_backfill_cannot_replace_the_newest_serving_date(tmp_path: Path):
+    paths = SnapshotPaths.under(tmp_path)
+    current = publish_snapshot(_day("2026-02-02", ["High", "Low"]), paths)
+    publish_snapshot(_day("2026-02-01", ["Corrected", "Corrected"]), paths)
+
+    served = pd.read_parquet(paths.current)
+    assert set(served.run_id) == {current}
+    assert served.as_of_date.unique().tolist() == ["2026-02-02"]
+
+
 def test_a_run_that_dies_before_its_commit_is_never_served(tmp_path: Path):
     paths = SnapshotPaths.under(tmp_path)
     good = publish_snapshot(_day("2026-02-01", ["High", "Low"]), paths)

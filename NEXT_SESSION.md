@@ -1,12 +1,14 @@
 # Next-session handoff — User Segmentation Pipeline
 
-Last updated: 2026-09-08
+Last updated: 2026-09-09
 
 ## Current state
 
 The project is a deliberately right-sized batch segmentation reference, not a distributed ML demo. Delta/Spark is intended for governed event ingestion and feature snapshots; sklearn is intended for the roughly 100k-row per-user modeling population.
 
-- Tests: `46 passed` as of this handoff (22 of them Spark/Delta).
+- Tests: the non-Spark suite passes (`17 passed`), as do the correction-horizon
+  Spark integration tests (`5 passed`) and the new Delta serving-date regression
+  (`2 passed`). Spark needs unsandboxed local socket access to start Py4J.
 - Lint: `ruff check .` passes.
 - Python environment: the `.venv` beside the project directory.
 - Project root: this repository.
@@ -33,6 +35,8 @@ on Python 3.13.
 - One selected model/cluster ID only in serving output; no unresolved KMeans/GMM dual IDs.
 - Population-quantile profile labels with a mapping version.
 - Snapshot publication with duplicate/empty rejection, append-only local history, and atomic individual Parquet replacements.
+- A configurable seven-day correction horizon that reprocesses completed historical
+  dates and preserves the newest `as_of_date` in serving.
 - Optional MLflow logging adapter and a local CLI entry point.
 
 ## Resolved since the last handoff
@@ -60,7 +64,8 @@ on Python 3.13.
 6. **Databricks integration is built and tested locally.** `user_segmentation.databricks` holds
    schema contracts and `feature_snapshot_id`, the Spark feature builder, bot filtering, Delta
    publication, and the job driver. `databricks.yml` + `resources/segmentation_job.yml` define the
-   asset bundle. The bundle parses under `databricks bundle validate` as far as auth allows.
+   asset bundle. The authenticated dev bundle now validates against the real workspace; it has not
+   yet been deployed or run there.
 
 ## Important unresolved issues
 
@@ -71,12 +76,15 @@ on Python 3.13.
 2. **Feature policy requires product ownership.** Decide whether `total_spend_usd` means net
    revenue (including refunds) or gross purchases plus an explicit refund feature. The signed
    transform preserves negative values but does not resolve the semantic choice.
-3. **Late-arriving data has no correction horizon or backfill path.** `docs/DESIGN.md` specifies
-   both and the code implements neither; a late event changes nothing until the next scheduled run
-   recomputes its window. This is the largest remaining gap between the design and the code.
-4. **No workspace.** No catalog/schema/table paths, auth profile, or cluster has been provided, so
-   nothing has run on Databricks. Bundle deployment and MLflow registry configuration are untested
-   against a real workspace. Do not claim deployment readiness.
+3. **Late-arrival correction is deliberately broad.** The job now recomputes every previously
+   completed `as_of_date` in a seven-day correction horizon, oldest first, then processes the
+   scheduled date. That creates new immutable snapshots and keeps `current_segments` pinned to the
+   newest `as_of_date`, even when a historical correction publishes last. Silver has no trustworthy
+   arrival timestamp, so it cannot yet target only changed dates/users; outside the horizon, an
+   operator must request a manual backfill.
+4. **Production operation is untested.** The dev workspace/catalog/schema and auth profile are now
+   configured, but the bundle has not been deployed and no Databricks job has run. MLflow registry
+   configuration is likewise untested. Do not claim deployment readiness.
 5. **Stability confidence intervals** are not reported, only a point estimate.
 6. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
@@ -88,20 +96,26 @@ on Python 3.13.
 - CLI: `databricks` version `1.15.0`.
 - Local read-only MCP server: `databricks-mcp-server/server.py`, alongside this repository.
 - Registered in Codex and Claude Desktop configuration; restart those clients to load it.
-- It has no authenticated workspace yet. Ravi must run:
-
-```bash
-databricks auth login --profile DEFAULT --host https://YOUR-WORKSPACE.cloud.databricks.com
-```
+- Authenticated workspace: `DEFAULT` is configured for
+  `https://dbc-e8cc64c5-d928.cloud.databricks.com`.
+- Verified dev target: `workspace.segmentation_dev` (the previously configured
+  `main` catalog does not exist). The schema is owned by the authenticated user and
+  contains Delta `silver_events` and `feature_snapshots` tables. `silver_events` has
+  1,474,095 rows / 19,870 users dated 2026-08-10 through 2026-09-08, comfortably
+  inside the driver population boundary for a 2026-09-09 run.
+- `databricks bundle validate -t dev` passes after setting the dev catalog override
+  to `workspace`. Deployment has not been attempted; review the serverless compute
+  choice before starting a job.
 
 The MCP server intentionally exposes only version/profile status, job discovery, and Unity Catalog discovery. It does not allow arbitrary shell commands, writes, job runs, grants, or secrets operations.
 
 ## Suggested first resumed work
 
-1. `databricks auth login`, then point the bundle at a real catalog/schema and deploy to `dev`.
-2. Implement the correction horizon and backfill path, or delete the claim from `docs/DESIGN.md`.
-3. Add the business-validation gate before enabling any campaign-facing output.
-4. Resolve net-vs-gross revenue semantics with the product owner.
+1. Deploy the validated bundle to `dev`, then run and observe the first job.
+2. Add the business-validation gate before enabling any campaign-facing output.
+3. Resolve net-vs-gross revenue semantics with the product owner.
+4. Add a reliable Silver arrival timestamp if targeted late-event corrections are needed; otherwise
+   retain the seven-day broad recomputation policy.
 5. Wire MLflow experiment/registry configuration once workspace details exist.
 
 ## Useful files

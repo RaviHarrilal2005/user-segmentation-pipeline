@@ -61,7 +61,7 @@ def latest_complete_run(paths: SnapshotPaths) -> str | None:
     complete = manifest[manifest["status"] == "complete"]
     if complete.empty:
         return None
-    return complete.sort_values(["published_at", "run_id"]).iloc[-1]["run_id"]
+    return complete.sort_values(["as_of_date", "published_at", "run_id"]).iloc[-1]["run_id"]
 
 
 def rebuild_current(paths: SnapshotPaths) -> str | None:

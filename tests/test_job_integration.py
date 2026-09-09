@@ -9,7 +9,12 @@ import pytest
 pytest.importorskip("pyspark")
 
 from user_segmentation.config import SegmentationConfig
-from user_segmentation.databricks.job import JobPaths, run_job, source_delta_version
+from user_segmentation.databricks.delta_io import latest_version
+from user_segmentation.databricks.job import (
+    JobPaths,
+    backfill_as_of_dates,
+    run_job,
+)
 from user_segmentation.databricks.publish_delta import TablePaths, read_current
 from user_segmentation.databricks.schema import feature_snapshot_id
 
@@ -82,7 +87,7 @@ def test_snapshot_id_binds_the_input_delta_version(spark, tmp_path):
     """Reproducibility means replaying the input state the run actually saw."""
     paths = _paths(spark, tmp_path)
     config = _config()
-    version = source_delta_version(spark, paths.events)
+    version = latest_version(spark, paths.events)
     expected = feature_snapshot_id(config.as_of_date, config.lookback_days, version)
 
     run_job(spark, paths, config)
@@ -91,7 +96,7 @@ def test_snapshot_id_binds_the_input_delta_version(spark, tmp_path):
 
     # a new input version must yield a different snapshot identity
     spark.createDataFrame(_events(seed=99)).write.format("delta").mode("append").save(paths.events)
-    bumped = source_delta_version(spark, paths.events)
+    bumped = latest_version(spark, paths.events)
     assert bumped != version
     assert feature_snapshot_id(config.as_of_date, config.lookback_days, bumped) != expected
 
@@ -114,3 +119,17 @@ def test_rerunning_the_same_inputs_does_not_fork_history(spark, tmp_path):
     served = read_current(spark, paths.tables).toPandas()
     assert served.user_id.is_unique
     assert spark.read.format("delta").load(paths.tables.manifest).count() == 2
+
+
+def test_correction_horizon_selects_only_completed_dates_inside_the_window(spark, tmp_path):
+    paths = _paths(spark, tmp_path)
+    run_job(spark, paths, _config(as_of_date=date(2026, 2, 1)))
+    run_job(spark, paths, _config(as_of_date=date(2026, 2, 3)))
+
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 3) == [
+        date(2026, 2, 3)
+    ]
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 4) == [
+        date(2026, 2, 1), date(2026, 2, 3)
+    ]
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 0) == []

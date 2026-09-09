@@ -24,33 +24,28 @@ from datetime import datetime, timezone
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from . import delta_io
 from .provenance import RunProvenance
 
 
 @dataclass(frozen=True)
 class TablePaths:
-    """Delta locations. Use table names on Unity Catalog; paths keep tests hermetic."""
+    """Delta locations: Unity Catalog names in the bundle, paths in the tests.
+
+    `delta_io` resolves which address form each one is; nothing here picks a
+    path-only Spark API by hand.
+    """
 
     history: str
     manifest: str
     current: str
 
 
-def _append(frame: DataFrame, path: str) -> None:
-    frame.write.format("delta").mode("append").option("mergeSchema", "false").save(path)
-
-
-def _table_exists(spark: SparkSession, path: str) -> bool:
-    from delta.tables import DeltaTable
-
-    return DeltaTable.isDeltaTable(spark, path)
-
-
 def _run_already_committed(spark: SparkSession, paths: TablePaths, run_id: str) -> bool:
-    if not _table_exists(spark, paths.manifest):
+    if not delta_io.exists(spark, paths.manifest):
         return False
     return (
-        spark.read.format("delta").load(paths.manifest)
+        delta_io.read(spark, paths.manifest)
         .where(F.col("run_id") == F.lit(run_id))
         .limit(1)
         .count()
@@ -89,7 +84,7 @@ def publish_run(
         .withColumn("feature_snapshot_id", F.lit(feature_snapshot_id))
         .withColumn("published_at", F.lit(published_at).cast("timestamp"))
     )
-    _append(run_rows, paths.history)
+    delta_io.append(run_rows, paths.history)
 
     # --- commit point -------------------------------------------------------
     first = run_rows.select("model_algorithm", "model_k", "segment_mapping_version",
@@ -114,7 +109,7 @@ def publish_run(
                 "users_excluded_by_bot_filter int, code_version string, "
                 "config_digest string, artifact_uri string"),
     )
-    _append(manifest_row, paths.manifest)
+    delta_io.append(manifest_row, paths.manifest)
     # ------------------------------------------------------------------------
 
     rebuild_current(spark, paths)
@@ -122,13 +117,15 @@ def publish_run(
 
 
 def latest_complete_run(spark: SparkSession, paths: TablePaths) -> str | None:
-    """The newest run that reached its commit point, or None if there is none."""
-    if not _table_exists(spark, paths.manifest):
+    """The newest complete *as-of date*, breaking same-date ties by publication."""
+    if not delta_io.exists(spark, paths.manifest):
         return None
     rows = (
-        spark.read.format("delta").load(paths.manifest)
+        delta_io.read(spark, paths.manifest)
         .where(F.col("status") == "complete")
-        .orderBy(F.col("published_at").desc(), F.col("run_id").desc())
+        .orderBy(
+            F.col("as_of_date").desc(), F.col("published_at").desc(), F.col("run_id").desc()
+        )
         .limit(1)
         .collect()
     )
@@ -143,14 +140,13 @@ def rebuild_current(spark: SparkSession, paths: TablePaths) -> str | None:
     # Serving is the newest COMPLETE run as a whole, never each user's latest history
     # row: a run that legitimately drops users would otherwise leave their stale
     # assignments behind and mix two cohorts in one table.
-    served = (
-        spark.read.format("delta").load(paths.history).where(F.col("run_id") == F.lit(run_id))
+    served = delta_io.read(spark, paths.history).where(F.col("run_id") == F.lit(run_id))
+    delta_io.write(
+        served.write.format("delta").mode("overwrite").option("overwriteSchema", "true"),
+        paths.current,
     )
-    served.write.format("delta").mode("overwrite").option(
-        "overwriteSchema", "true"
-    ).save(paths.current)
     return run_id
 
 
 def read_current(spark: SparkSession, paths: TablePaths) -> DataFrame:
-    return spark.read.format("delta").load(paths.current)
+    return delta_io.read(spark, paths.current)

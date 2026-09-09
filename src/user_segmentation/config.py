@@ -8,6 +8,9 @@ class SegmentationConfig:
 
     as_of_date: date
     lookback_days: int = 30
+    # Scheduled runs recompute already-published dates in this trailing window so
+    # late events can amend their immutable snapshots.  Older dates stay frozen.
+    correction_horizon_days: int = 7
     random_state: int = 42
     k_values: tuple[int, ...] = tuple(range(3, 11))
     bootstrap_runs: int = 12

@@ -53,3 +53,8 @@ databricks bundle run segmentation_nightly -t dev
 
 The nightly schedule ships `PAUSED`; set the `schedule_pause` variable to `UNPAUSED`
 when the workspace and tables exist.
+
+Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
+then publishes its scheduled date. This admits late events without allowing a historical
+backfill to replace the latest serving cohort. Change the horizon with
+`--correction-horizon-days`; dates outside it require an explicit manual backfill.

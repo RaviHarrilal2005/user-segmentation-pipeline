@@ -63,6 +63,19 @@ def test_serving_table_holds_one_row_per_user_after_repeated_runs(spark, tmp_pat
     assert spark.read.format("delta").load(paths.history).count() == 4
 
 
+def test_a_late_historical_backfill_cannot_replace_the_newest_serving_date(spark, tmp_path):
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-02", ["High", "Low"]), paths,
+                "current", "snap-current", _provenance())
+    # This is deliberately published after the newer cohort, as a correction job is.
+    publish_run(spark, _assignments(spark, "2026-02-01", ["Corrected", "Corrected"]), paths,
+                "backfill", "snap-backfill", _provenance())
+
+    served = read_current(spark, paths).toPandas()
+    assert set(served.run_id) == {"current"}
+    assert set(served.as_of_date) == {"2026-02-02"}
+
+
 def test_a_run_that_dies_before_its_commit_is_never_served(spark, tmp_path):
     """Crash between the history append and the manifest append."""
     paths = _paths(tmp_path)

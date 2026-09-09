@@ -25,9 +25,12 @@ resources:
 
       tasks:
         - task_key: segment
-          job_cluster_key: segmentation
+          environment_key: segmentation
           python_wheel_task:
-            package_name: user_segmentation
+            # The DISTRIBUTION name from pyproject, not the import package: Databricks
+            # resolves the wheel by distribution and reports "wheel ... could not be
+            # found" when given `user_segmentation`.
+            package_name: user_segmentation_pipeline
             entry_point: segmentation-job
             parameters:
               - "--events"
@@ -42,34 +45,34 @@ resources:
               - "${var.catalog}.${var.schema}.current_segments"
               - "--as-of-date"
               - "{{job.trigger.time.iso_date}}"
-          libraries:
-            - whl: ../dist/*.whl
-          # A transient cluster failure is worth retrying; a rejected segmentation
-          # is not, and exits non-zero for a reason.
+              - "--correction-horizon-days"
+              - "7"
+          # A transient infrastructure failure is worth retrying; a rejected
+          # segmentation is not, and exits non-zero for a reason.
           max_retries: 1
           min_retry_interval_millis: 300000
           retry_on_timeout: false
 
-      job_clusters:
-        - job_cluster_key: segmentation
-          new_cluster:
-            spark_version: "15.4.x-cpu-ml-scala2.12"
-            node_type_id: ${var.node_type}
-            # Two workers prepare the event layer. The clustering itself runs on the
-            # driver, so the driver is the larger machine, not the worker pool.
-            num_workers: 2
-            driver_node_type_id: ${var.driver_node_type}
-            spark_conf:
-              # Parity with the pandas builder depends on UTC date arithmetic.
-              spark.sql.session.timeZone: UTC
-              spark.databricks.delta.schema.autoMerge.enabled: "false"
-            data_security_mode: SINGLE_USER
+      # Serverless compute. Two properties the previous classic `new_cluster`
+      # definition carried are NOT expressible here and are handled elsewhere:
+      #   * `spark.sql.session.timeZone: UTC` -- parity between the Spark and pandas
+      #     feature builders depends on UTC date arithmetic. Serverless rejects
+      #     arbitrary spark_conf, so `job.main()` sets it on the session at startup.
+      #     That is now the only thing enforcing it; do not remove it.
+      #   * driver sizing -- the clustering runs on the driver, so a classic cluster
+      #     gave the driver the larger machine. Serverless sizes itself, so the
+      #     single-node budget is enforced only by MAX_DRIVER_POPULATION in job.py.
+      environments:
+        - environment_key: segmentation
+          spec:
+            client: "3"
+            dependencies:
+              # The wheel pulls numpy/pandas/scikit-learn/pyarrow with it.
+              - ../dist/*.whl
 
 variables:
-  node_type:
-    default: m5d.large
-  driver_node_type:
-    default: m5d.xlarge
+  # Classic node types are gone with the serverless switch; these two remain because
+  # `databricks.yml` and the schedule reference them.
   service_principal:
     default: ""
   schedule_pause:
