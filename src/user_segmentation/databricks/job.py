@@ -10,6 +10,7 @@ loudly rather than quietly OOM-ing a driver.
 import argparse
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from time import perf_counter
 from uuid import uuid4
 
 from py4j.protocol import Py4JJavaError
@@ -109,8 +110,10 @@ def business_approval_error(config: SegmentationConfig) -> str | None:
 
 
 def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) -> int:
+    started = perf_counter()
     snapshot = build_snapshot(spark, paths, config)
     snapshot_id, audit = snapshot.snapshot_id, snapshot.audit
+    print(f"SNAPSHOT_READY feature_snapshot_id={snapshot_id} elapsed_s={perf_counter() - started:.1f}")
 
     population = snapshot.features.count()
     if population > MAX_DRIVER_POPULATION:
@@ -119,7 +122,12 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
             "budget; revisit the modelling placement rather than scaling the driver"
         )
     pdf = snapshot.features.toPandas()
+    print(
+        f"MODEL_INPUT_READY feature_snapshot_id={snapshot_id} users={population} "
+        f"elapsed_s={perf_counter() - started:.1f}"
+    )
     result = train_and_select(pdf, config)
+    print(f"MODEL_EVALUATED feature_snapshot_id={snapshot_id} elapsed_s={perf_counter() - started:.1f}")
 
     if not result.production_eligible:
         print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
@@ -150,7 +158,8 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
         f"PUBLISHED run_id={run_id} feature_snapshot_id={snapshot_id} "
         f"code_version={provenance.code_version} "
         f"bot_filter={provenance.bot_filter_version} "
-        f"excluded_events={audit.events_excluded} excluded_users={audit.users_excluded}"
+        f"excluded_events={audit.events_excluded} excluded_users={audit.users_excluded} "
+        f"elapsed_s={perf_counter() - started:.1f}"
     )
     return 0
 

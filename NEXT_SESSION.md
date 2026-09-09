@@ -85,6 +85,10 @@ on Python 3.13.
      now handled elsewhere and commented as such in `resources/segmentation_job.yml`: the UTC
      session timezone that Spark/pandas parity depends on is set in `job.main()`, and driver
      sizing is no longer expressible at all.
+   - **A subsequent successful run took 17m19s**, exceeding the 15-minute operational budget.
+     `job.py` now emits snapshot-ready, model-input-ready, model-evaluated, and published elapsed
+     timings so the next run can identify whether Spark preparation or candidate fitting is the
+     bottleneck before tuning defaults or changing compute.
 
 ## Important unresolved issues
 
@@ -151,12 +155,14 @@ The MCP server intentionally exposes only version/profile status, job discovery,
 
 ## Suggested first resumed work
 
-1. Stamp the build sha into the wheel so deployed runs stop recording `code_version=unknown`.
-2. Add the business-validation gate before enabling any campaign-facing output.
+1. Run the deployed timing-instrumented build and bring the 17m19s end-to-end runtime inside the
+   15-minute operating budget before unpausing the schedule.
+2. Define and measure the business outcome required for an approval record, then configure the
+   five approval parameters before campaign publication.
 3. Resolve net-vs-gross revenue semantics with the product owner.
 4. Add a reliable Silver arrival timestamp if targeted late-event corrections are needed; otherwise
    retain the seven-day broad recomputation policy.
-5. Wire MLflow experiment/registry configuration once workspace details exist.
+5. Wire MLflow experiment/registry configuration in the validated workspace.
 
 ## Useful files
 
