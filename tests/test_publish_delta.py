@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("pyspark")
 from pyspark.sql import functions as F
 
-from user_segmentation.config import SegmentationConfig
+from user_segmentation.config import BusinessOutcomeApproval, SegmentationConfig
 from user_segmentation.databricks.provenance import RunProvenance
 from user_segmentation.databricks.publish_delta import (
     TablePaths,
@@ -24,7 +24,14 @@ from user_segmentation.databricks.publish_delta import (
 
 def _provenance(**kw) -> RunProvenance:
     base = {
-        "config": SegmentationConfig(as_of_date=date(2026, 2, 1)),
+        "config": SegmentationConfig(
+            as_of_date=date(2026, 2, 1),
+            business_outcome_approval=BusinessOutcomeApproval(
+                validation_id="validation-123", outcome_metric="retention_lift",
+                approved_by="analytics-owner", approved_at=date(2026, 2, 1),
+                evidence_uri="https://example.invalid/validation-123",
+            ),
+        ),
         "source_table": "main.seg.silver_events",
         "source_delta_version": 7,
         "events_excluded": 12,
@@ -155,6 +162,8 @@ def test_manifest_binds_full_provenance_not_just_a_delta_version(spark, tmp_path
     assert manifest.feature_columns.startswith("total_sessions")
     assert manifest.bot_filter_version and manifest.event_schema_version
     assert manifest.events_excluded_by_bot_filter == 12
+    assert manifest.business_validation_id == "validation-123"
+    assert manifest.business_evidence_uri.endswith("validation-123")
     assert manifest.code_version, "build identity was not recorded"
     assert len(manifest.config_digest) == 16
 

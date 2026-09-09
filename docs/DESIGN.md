@@ -26,7 +26,7 @@ Exactly one algorithm and one champion may be published. Human labels come from 
 
 ## Promotion and privacy
 
-Statistical gates reject tail-only clusters and unstable solutions. They do not promote a model. Promotion additionally requires an approved business outcome measurement and an explicit model-selection record. Reproducibility means replaying a pinned feature snapshot, code/environment lockfile, configuration, and model seed; it does not claim bit-identical distributed floating-point results.
+Statistical gates reject tail-only clusters and unstable solutions. They do not promote a model. Campaign publication additionally requires a complete approved business-outcome record (validation ID, metric, approver, approval date, and evidence URI); the job rejects a statistical winner before it writes serving/history tables if any part is absent. The record is stored in the run manifest, alongside the model-selection provenance. Reproducibility means replaying a pinned feature snapshot, code/environment lockfile, configuration, and model seed; it does not claim bit-identical distributed floating-point results.
 
 `user_id` is a pseudonymous identifier, not anonymized data. Use a managed keyed HMAC/tokenization service, least-privilege access, retention/deletion workflows, and a documented GDPR lawful basis. Do not expose raw identifiers in MLflow artifacts or BI tables.
 

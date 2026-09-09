@@ -3,6 +3,26 @@ from datetime import date
 
 
 @dataclass(frozen=True)
+class BusinessOutcomeApproval:
+    """Human approval of a measured outcome, required for campaign serving."""
+
+    validation_id: str
+    outcome_metric: str
+    approved_by: str
+    approved_at: date
+    evidence_uri: str
+
+    def missing_fields(self) -> list[str]:
+        values = {
+            "validation_id": self.validation_id,
+            "outcome_metric": self.outcome_metric,
+            "approved_by": self.approved_by,
+            "evidence_uri": self.evidence_uri,
+        }
+        return [name for name, value in values.items() if not value.strip()]
+
+
+@dataclass(frozen=True)
 class SegmentationConfig:
     """Explicit run controls. `as_of_date` is part of the data identity."""
 
@@ -23,6 +43,9 @@ class SegmentationConfig:
     # Spend percentile above which a user is flagged for profiling, independent
     # of which cluster they land in.
     high_value_percentile: float = 0.95
+    # Statistical gates alone do not authorize campaign use. This record is required
+    # by the Databricks job before it publishes serving tables.
+    business_outcome_approval: BusinessOutcomeApproval | None = None
     algorithms: tuple[str, ...] = ("kmeans", "gmm")
     feature_columns: tuple[str, ...] = field(
         default=(

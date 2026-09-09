@@ -8,12 +8,13 @@ import pytest
 
 pytest.importorskip("pyspark")
 
-from user_segmentation.config import SegmentationConfig
+from user_segmentation.config import BusinessOutcomeApproval, SegmentationConfig
 from user_segmentation.databricks.delta_io import latest_version
 from user_segmentation.databricks.job import (
     JobPaths,
     _window_changed,
     backfill_as_of_dates,
+    business_approval_error,
     run_job,
     run_with_correction_horizon,
 )
@@ -68,8 +69,23 @@ def _paths(spark, tmp_path) -> JobPaths:
 
 def _config(**kw) -> SegmentationConfig:
     base = {"as_of_date": date(2026, 2, 1), "k_values": (3,), "bootstrap_runs": 4,
-            "min_cluster_share": .10, "max_cluster_share": .60, "min_stability_ari": .50}
+            "min_cluster_share": .10, "max_cluster_share": .60, "min_stability_ari": .50,
+            "business_outcome_approval": BusinessOutcomeApproval(
+                validation_id="validation-123", outcome_metric="retention_lift",
+                approved_by="analytics-owner", approved_at=date(2026, 2, 1),
+                evidence_uri="https://example.invalid/validation-123",
+            )}
     return SegmentationConfig(**{**base, **kw})
+
+
+def test_campaign_publication_requires_a_complete_business_approval():
+    assert business_approval_error(SegmentationConfig(as_of_date=date(2026, 2, 1))) == "approval record"
+    incomplete = BusinessOutcomeApproval(
+        validation_id="", outcome_metric="retention_lift", approved_by="owner",
+        approved_at=date(2026, 2, 1), evidence_uri="https://example.invalid/evidence",
+    )
+    assert business_approval_error(_config(business_outcome_approval=incomplete)) == "validation_id"
+    assert business_approval_error(_config()) is None
 
 
 def test_job_publishes_a_governed_serving_table(spark, tmp_path):

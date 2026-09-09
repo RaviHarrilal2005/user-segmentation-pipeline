@@ -17,7 +17,7 @@ from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from ..config import SegmentationConfig
+from ..config import BusinessOutcomeApproval, SegmentationConfig
 from ..modeling import train_and_select
 from . import delta_io
 from .features_spark import build_user_features_spark, filter_bot_traffic
@@ -99,6 +99,15 @@ def build_snapshot(
     return Snapshot(snapshot_id, version, features, audit)
 
 
+def business_approval_error(config: SegmentationConfig) -> str | None:
+    """Return the unmet campaign-publication requirement, if any."""
+    approval = config.business_outcome_approval
+    if approval is None:
+        return "approval record"
+    missing = approval.missing_fields()
+    return ", ".join(missing) if missing else None
+
+
 def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) -> int:
     snapshot = build_snapshot(spark, paths, config)
     snapshot_id, audit = snapshot.snapshot_id, snapshot.audit
@@ -115,6 +124,15 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
     if not result.production_eligible:
         print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
         print(f"  {result.rejection_reason}")
+        return 2
+
+    approval_error = business_approval_error(config)
+    if approval_error:
+        print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
+        print(
+            "  Campaign publication requires business-outcome approval: "
+            f"{approval_error} is missing."
+        )
         return 2
 
     provenance = RunProvenance.build(
@@ -280,6 +298,11 @@ def main() -> int:
     parser.add_argument("--as-of-date", type=date.fromisoformat, required=True)
     parser.add_argument("--lookback-days", type=int, default=30)
     parser.add_argument("--correction-horizon-days", type=int, default=7)
+    parser.add_argument("--business-validation-id")
+    parser.add_argument("--business-outcome-metric")
+    parser.add_argument("--business-approved-by")
+    parser.add_argument("--business-approved-at", type=date.fromisoformat)
+    parser.add_argument("--business-evidence-uri")
     args = parser.parse_args()
 
     spark = SparkSession.builder.getOrCreate()
@@ -292,10 +315,26 @@ def main() -> int:
         feature_snapshots=args.feature_snapshots,
         tables=TablePaths(history=args.history, manifest=args.manifest, current=args.current),
     )
+    approval_values = (
+        args.business_validation_id,
+        args.business_outcome_metric,
+        args.business_approved_by,
+        args.business_approved_at,
+        args.business_evidence_uri,
+    )
+    if any(value is not None for value in approval_values) and not all(approval_values):
+        parser.error(
+            "business approval requires --business-validation-id, --business-outcome-metric, "
+            "--business-approved-by, --business-approved-at, and --business-evidence-uri together"
+        )
+    approval = (
+        BusinessOutcomeApproval(*approval_values) if all(approval_values) else None
+    )
     config = SegmentationConfig(
         as_of_date=args.as_of_date,
         lookback_days=args.lookback_days,
         correction_horizon_days=args.correction_horizon_days,
+        business_outcome_approval=approval,
     )
     return run_with_correction_horizon(spark, paths, config)
 

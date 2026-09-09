@@ -8,6 +8,12 @@ No candidate becomes a campaign-targetable segment merely for having a silhouett
 
 KMeans and GMM compete as genuine challengers: each picks its own k on its own criterion (silhouette for KMeans, BIC for GMM), and the finalists are separated on algorithm-neutral ground. Exactly one champion reaches the serving table -- never two segment IDs per user.
 
+Campaign publication has a second, deliberately separate gate. A Databricks job must
+receive a complete business-outcome approval record: validation ID, measured outcome,
+approver, approval date, and evidence URI. Without it, the job may build a feature
+snapshot but exits before writing `segment_history`, `segment_run_manifest`, or
+`current_segments`. The approval fields are persisted in the run manifest for audit.
+
 ## Local setup
 
 ```bash
@@ -53,6 +59,11 @@ databricks bundle run segmentation_nightly -t dev
 
 The nightly schedule ships `PAUSED`; set the `schedule_pause` variable to `UNPAUSED`
 when the workspace and tables exist.
+
+Before enabling campaign publication, add these five task parameters from an approved
+outcome record: `--business-validation-id`, `--business-outcome-metric`,
+`--business-approved-by`, `--business-approved-at YYYY-MM-DD`, and
+`--business-evidence-uri`. The job refuses partial records.
 
 Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
 then publishes its scheduled date. This admits late events without allowing a historical

@@ -80,6 +80,11 @@ class RunProvenance:
     code_version: str
     config_digest: str
     artifact_uri: str
+    business_validation_id: str
+    business_outcome_metric: str
+    business_approved_by: str
+    business_approved_at: str
+    business_evidence_uri: str
 
     @classmethod
     def build(
@@ -91,6 +96,7 @@ class RunProvenance:
         users_excluded: int,
         artifact_uri: str = "",
     ) -> "RunProvenance":
+        approval = config.business_outcome_approval
         return cls(
             source_table=source_table,
             source_delta_version=source_delta_version,
@@ -104,4 +110,9 @@ class RunProvenance:
             code_version=code_version(),
             config_digest=config_digest(config),
             artifact_uri=artifact_uri,
+            business_validation_id=approval.validation_id if approval else "",
+            business_outcome_metric=approval.outcome_metric if approval else "",
+            business_approved_by=approval.approved_by if approval else "",
+            business_approved_at=approval.approved_at.isoformat() if approval else "",
+            business_evidence_uri=approval.evidence_uri if approval else "",
         )

@@ -29,8 +29,12 @@ def write(writer: DataFrameWriter, ref: str) -> None:
         writer.saveAsTable(ref)
 
 
-def append(frame: DataFrame, ref: str) -> None:
-    write(frame.write.format("delta").mode("append").option("mergeSchema", "false"), ref)
+def append(frame: DataFrame, ref: str, *, merge_schema: bool = False) -> None:
+    """Append without schema drift unless a controlled table migration needs it."""
+    write(
+        frame.write.format("delta").mode("append").option("mergeSchema", str(merge_schema).lower()),
+        ref,
+    )
 
 
 def exists(spark: SparkSession, ref: str) -> bool:

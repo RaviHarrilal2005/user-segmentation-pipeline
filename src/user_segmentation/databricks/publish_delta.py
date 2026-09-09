@@ -98,7 +98,10 @@ def publish_run(
           provenance.lookback_days, provenance.feature_columns,
           provenance.bot_filter_version, provenance.events_excluded_by_bot_filter,
           provenance.users_excluded_by_bot_filter, provenance.code_version,
-          provenance.config_digest, provenance.artifact_uri)],
+          provenance.config_digest, provenance.artifact_uri,
+          provenance.business_validation_id, provenance.business_outcome_metric,
+          provenance.business_approved_by, provenance.business_approved_at,
+          provenance.business_evidence_uri)],
         schema=("run_id string, feature_snapshot_id string, as_of_date string, "
                 "model_algorithm string, model_k int, segment_mapping_version string, "
                 "row_count int, published_at timestamp, status string, "
@@ -107,9 +110,14 @@ def publish_run(
                 "lookback_days int, feature_columns string, "
                 "bot_filter_version string, events_excluded_by_bot_filter int, "
                 "users_excluded_by_bot_filter int, code_version string, "
-                "config_digest string, artifact_uri string"),
+                "config_digest string, artifact_uri string, "
+                "business_validation_id string, business_outcome_metric string, "
+                "business_approved_by string, business_approved_at string, "
+                "business_evidence_uri string"),
     )
-    delta_io.append(manifest_row, paths.manifest)
+    # This additive, named provenance migration is deliberate. All other appends
+    # retain mergeSchema=false so an unexpected assignment column still fails fast.
+    delta_io.append(manifest_row, paths.manifest, merge_schema=True)
     # ------------------------------------------------------------------------
 
     rebuild_current(spark, paths)

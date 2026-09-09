@@ -89,9 +89,10 @@ on Python 3.13.
 ## Important unresolved issues
 
 1. **No business-outcome gate.** The spend-quantile ARI gate is a smoke alarm; an uneven monotonic
-   spend partition can evade it. Held-out campaign lift, conversion/retention differentiation, or
-   incremental predictive value against an explicit spend-tier baseline is still required before
-   any campaign-facing output.
+   spend partition can evade it. The code now requires a complete business-outcome approval record
+   before campaign publication, but product must still define and measure held-out campaign lift,
+   conversion/retention differentiation, or incremental predictive value against an explicit
+   spend-tier baseline before it can issue that approval.
 2. **Feature policy requires product ownership.** Decide whether `total_spend_usd` means net
    revenue (including refunds) or gross purchases plus an explicit refund feature. The signed
    transform preserves negative values but does not resolve the semantic choice.
