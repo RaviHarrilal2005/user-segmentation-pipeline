@@ -8,10 +8,12 @@ under an existing MLflow run.
 import hashlib
 from datetime import date
 
+from pyspark.sql import DataFrame
 from pyspark.sql.types import (
     DoubleType,
     IntegerType,
     LongType,
+    NumericType,
     StringType,
     StructField,
     StructType,
@@ -43,6 +45,39 @@ FEATURE_SNAPSHOT_SCHEMA = StructType([
     StructField("recency_days", IntegerType(), nullable=False),
     StructField("as_of_date", StringType(), nullable=False),
 ])
+
+
+def validate_silver_event_schema(events: DataFrame) -> None:
+    """Fail clearly when a Silver table cannot build the feature contract.
+
+    Bronze-only metadata is intentionally not required here: only the fields the
+    feature builder consumes are validated, so harmless extra source columns never
+    block a run. This fails before expensive filtering and aggregation work begins.
+    """
+    fields = {field.name: field.dataType for field in events.schema.fields}
+    expected = {
+        "event_id": StringType,
+        "user_id": StringType,
+        "session_id": StringType,
+        "event_type": StringType,
+        "timestamp": TimestampType,
+    }
+    missing = sorted((set(expected) | {"purchase_amount_usd"}) - set(fields))
+    if missing:
+        raise ValueError(f"Silver events table is missing required columns: {missing}")
+
+    mismatches = [
+        f"{name} (expected {kind.__name__}, got {fields[name].__class__.__name__})"
+        for name, kind in expected.items()
+        if not isinstance(fields[name], kind)
+    ]
+    if not isinstance(fields["purchase_amount_usd"], NumericType):
+        mismatches.append(
+            "purchase_amount_usd "
+            f"(expected NumericType, got {fields['purchase_amount_usd'].__class__.__name__})"
+        )
+    if mismatches:
+        raise ValueError("Silver events table has incompatible columns: " + "; ".join(mismatches))
 
 
 def feature_snapshot_id(

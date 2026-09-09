@@ -12,8 +12,10 @@ from user_segmentation.config import SegmentationConfig
 from user_segmentation.databricks.delta_io import latest_version
 from user_segmentation.databricks.job import (
     JobPaths,
+    _window_changed,
     backfill_as_of_dates,
     run_job,
+    run_with_correction_horizon,
 )
 from user_segmentation.databricks.publish_delta import TablePaths, read_current
 from user_segmentation.databricks.schema import feature_snapshot_id
@@ -126,10 +128,48 @@ def test_correction_horizon_selects_only_completed_dates_inside_the_window(spark
     run_job(spark, paths, _config(as_of_date=date(2026, 2, 1)))
     run_job(spark, paths, _config(as_of_date=date(2026, 2, 3)))
 
-    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 3) == [
-        date(2026, 2, 3)
-    ]
+    # Both completed runs observed the current events version, so no model is re-fit.
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 3) == []
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 4) == []
+
+    # A new event only changes the lookback windows that contain its timestamp.
+    late = _events(seed=99).iloc[:1].copy()
+    late["event_id"] = "late-event"
+    late["timestamp"] = pd.Timestamp("2026-01-31T12:00:00Z")
+    spark.createDataFrame(late).write.format("delta").mode("append").save(paths.events)
+    assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 3) == [date(2026, 2, 3)]
     assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 4) == [
         date(2026, 2, 1), date(2026, 2, 3)
     ]
     assert backfill_as_of_dates(spark, paths, date(2026, 2, 5), 0) == []
+
+
+def test_unreadable_old_delta_version_requires_a_correction(spark, tmp_path, capsys):
+    paths = _paths(spark, tmp_path)
+    current_version = latest_version(spark, paths.events)
+
+    assert _window_changed(
+        spark, paths.events, 999_999, current_version, date(2026, 2, 1), 30
+    )
+    assert "reason=unverifiable_prior_delta_version" in capsys.readouterr().out
+
+
+def test_rejected_correction_does_not_block_the_scheduled_date(monkeypatch, spark, tmp_path, capsys):
+    paths = _paths(spark, tmp_path)
+    scheduled = date(2026, 2, 5)
+    correction = date(2026, 2, 3)
+    calls = []
+
+    monkeypatch.setattr(
+        "user_segmentation.databricks.job.backfill_as_of_dates", lambda *args: [correction]
+    )
+
+    def fake_run_job(_spark, _paths, config):
+        calls.append(config.as_of_date)
+        return 2 if config.as_of_date == correction else 0
+
+    monkeypatch.setattr("user_segmentation.databricks.job.run_job", fake_run_job)
+
+    assert run_with_correction_horizon(spark, paths, _config(as_of_date=scheduled)) == 0
+    assert calls == [correction, scheduled]
+    assert "CORRECTION_REJECTED as_of_date=2026-02-03 status=2" in capsys.readouterr().out

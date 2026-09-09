@@ -13,10 +13,13 @@ import pytest
 from user_segmentation.features import FEATURE_COLUMNS, build_user_features
 
 pytest.importorskip("pyspark")
+from pyspark.sql import functions as F
+
 from user_segmentation.databricks.features_spark import (
     build_user_features_spark,
     filter_bot_traffic,
 )
+from user_segmentation.databricks.schema import validate_silver_event_schema
 
 
 def _events(n_users: int = 60, seed: int = 13) -> pd.DataFrame:
@@ -199,3 +202,15 @@ def test_duplicate_event_ids_with_conflicting_payloads_resolve_identically(spark
     )
     pd.testing.assert_frame_equal(expected, actual, check_dtype=True)
     assert expected.loc[0, "total_spend_usd"] == 10.0, "duplicate revenue was double counted"
+
+
+def test_silver_event_schema_accepts_the_feature_builder_contract(spark):
+    validate_silver_event_schema(spark.createDataFrame(_events(n_users=2)))
+
+
+def test_silver_event_schema_reports_missing_and_incompatible_columns(spark):
+    events = spark.createDataFrame(_events(n_users=2))
+    with pytest.raises(ValueError, match=r"missing required columns: \['session_id'\]"):
+        validate_silver_event_schema(events.drop("session_id"))
+    with pytest.raises(ValueError, match="event_id .*expected StringType, got IntegerType"):
+        validate_silver_event_schema(events.withColumn("event_id", F.lit(1)))

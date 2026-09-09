@@ -12,7 +12,9 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from uuid import uuid4
 
-from pyspark.sql import DataFrame, SparkSession
+from py4j.protocol import Py4JJavaError
+from pyspark.errors import PySparkException
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from ..config import SegmentationConfig
@@ -21,7 +23,7 @@ from . import delta_io
 from .features_spark import build_user_features_spark, filter_bot_traffic
 from .provenance import RunProvenance
 from .publish_delta import TablePaths, publish_run
-from .schema import FEATURE_VERSION, feature_snapshot_id
+from .schema import FEATURE_VERSION, feature_snapshot_id, validate_silver_event_schema
 
 # Above this the single-node assumption stops holding and the design needs revisiting,
 # rather than the driver silently degrading.
@@ -73,6 +75,7 @@ def build_snapshot(
     snapshot_id = feature_snapshot_id(config.as_of_date, config.lookback_days, version)
 
     events = delta_io.read(spark, paths.events, version=version)
+    validate_silver_event_schema(events)
     kept = filter_bot_traffic(events)
     # Deliberately not cached: serverless compute rejects PERSIST TABLE
     # ([NOT_SUPPORTED_WITH_SERVERLESS]), so `.cache()` fails on the deployed job.
@@ -134,23 +137,58 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
     return 0
 
 
-def backfill_as_of_dates(
-    spark: SparkSession, paths: JobPaths, as_of_date: date, correction_horizon_days: int
-) -> list[date]:
-    """Completed dates eligible for correction, in oldest-first order.
+def _window_changed(
+    spark: SparkSession,
+    events: str,
+    prior_version: int,
+    current_version: int,
+    as_of_date: date,
+    lookback_days: int,
+) -> bool:
+    """Whether the raw event multiset in a feature window differs between versions.
 
-    Event ingestion does not currently carry a reliable arrival timestamp, so this
-    deliberately reprocesses every already-published date in the window rather than
-    guessing which date a new event affects.  A date outside the horizon is never
-    selected here; changing that policy requires an explicit manual backfill.
+    ``exceptAll`` intentionally compares every column and preserves duplicate rows:
+    this is an exact input comparison, not a count or checksum heuristic.  Delta
+    retention can make ``prior_version`` unavailable.  In that case (and for a
+    schema incompatibility), absence of proof is not proof of no correction.
     """
-    if correction_horizon_days < 0:
-        raise ValueError("correction_horizon_days must be >= 0")
-    if correction_horizon_days == 0 or not delta_io.exists(spark, paths.tables.manifest):
-        return []
+    if prior_version == current_version:
+        return False
 
+    end = as_of_date + timedelta(days=1)
+    start = end - timedelta(days=lookback_days)
+    try:
+        prior_window = delta_io.read(spark, events, version=prior_version).where(
+            (F.col("timestamp") >= F.lit(start)) & (F.col("timestamp") < F.lit(end))
+        )
+        current_window = delta_io.read(spark, events, version=current_version).where(
+            (F.col("timestamp") >= F.lit(start)) & (F.col("timestamp") < F.lit(end))
+        )
+        return (
+            prior_window.exceptAll(current_window).limit(1).count() > 0
+            or current_window.exceptAll(prior_window).limit(1).count() > 0
+        )
+    except (Py4JJavaError, PySparkException) as error:
+        # Delta may have vacuumed the required old files, or versions may no longer
+        # have a comparable schema. Both mean we must schedule the correction.
+        print(
+            f"CORRECTION_REQUIRED as_of_date={as_of_date.isoformat()} "
+            f"reason=unverifiable_prior_delta_version "
+            f"prior_version={prior_version} current_version={current_version} "
+            f"error={type(error).__name__}"
+        )
+        return True
+
+
+def _completed_correction_runs(
+    spark: SparkSession, paths: JobPaths, as_of_date: date, correction_horizon_days: int
+) -> list[tuple[date, int | None]]:
+    """Latest completed run and observed source version for each candidate date."""
     start = (as_of_date - timedelta(days=correction_horizon_days)).isoformat()
     end = as_of_date.isoformat()
+    latest_for_date = Window.partitionBy("as_of_date").orderBy(
+        F.col("published_at").desc(), F.col("run_id").desc()
+    )
     rows = (
         delta_io.read(spark, paths.tables.manifest)
         .where(
@@ -158,12 +196,52 @@ def backfill_as_of_dates(
             & (F.col("as_of_date") >= F.lit(start))
             & (F.col("as_of_date") < F.lit(end))
         )
-        .select("as_of_date")
-        .distinct()
+        .withColumn("_run_rank", F.row_number().over(latest_for_date))
+        .where(F.col("_run_rank") == 1)
+        .select("as_of_date", "source_delta_version")
         .orderBy("as_of_date")
         .collect()
     )
-    return [date.fromisoformat(row["as_of_date"]) for row in rows]
+    return [
+        (date.fromisoformat(row["as_of_date"]), row["source_delta_version"])
+        for row in rows
+    ]
+
+
+def backfill_as_of_dates(
+    spark: SparkSession,
+    paths: JobPaths,
+    as_of_date: date,
+    correction_horizon_days: int,
+    lookback_days: int = 30,
+) -> list[date]:
+    """Completed dates eligible for correction, in oldest-first order.
+
+    Each candidate's raw event window is compared with the Delta version its latest
+    completed run observed.  This avoids re-fitting unchanged windows without
+    pretending Silver has arrival timestamps.  A date outside the horizon is never
+    selected here; changing that policy requires an explicit manual backfill.
+    """
+    if correction_horizon_days < 0:
+        raise ValueError("correction_horizon_days must be >= 0")
+    if correction_horizon_days == 0 or not delta_io.exists(spark, paths.tables.manifest):
+        return []
+
+    current_version = delta_io.latest_version(spark, paths.events)
+    dates = []
+    for prior_date, prior_version in _completed_correction_runs(
+        spark, paths, as_of_date, correction_horizon_days
+    ):
+        if prior_version is None or _window_changed(
+            spark, paths.events, prior_version, current_version, prior_date, lookback_days
+        ):
+            dates.append(prior_date)
+        else:
+            print(
+                f"CORRECTION_SKIPPED as_of_date={prior_date.isoformat()} "
+                f"reason=unchanged_event_window source_delta_version={prior_version}"
+            )
+    return dates
 
 
 def run_with_correction_horizon(
@@ -176,9 +254,17 @@ def run_with_correction_horizon(
     manually-run older backfill can never replace a newer serving cohort.
     """
     for prior_date in backfill_as_of_dates(
-        spark, paths, config.as_of_date, config.correction_horizon_days
+        spark, paths, config.as_of_date, config.correction_horizon_days, config.lookback_days
     ):
         status = run_job(spark, paths, replace(config, as_of_date=prior_date))
+        if status == 2:
+            # A historical gate rejection is observable above but must not keep the
+            # scheduled cohort stale: current-date eligibility is a separate decision.
+            print(
+                f"CORRECTION_REJECTED as_of_date={prior_date.isoformat()} status={status}; "
+                "continuing_to_scheduled_date"
+            )
+            continue
         if status:
             return status
     return run_job(spark, paths, config)

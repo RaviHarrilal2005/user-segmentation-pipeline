@@ -26,7 +26,9 @@ on Python 3.13.
 
 ## What is implemented
 
-- Point-in-time feature creation with required input schema, event deduplication, purchase-only spend, empty-window schema preservation, and calendar-day recency.
+- Point-in-time feature creation with early validation of the required Silver event
+  columns/types, event deduplication, purchase-only spend, empty-window schema
+  preservation, and calendar-day recency.
 - Explicit `as_of_date`; feature creation never calls `current_date()`.
 - Signed `log1p` transformation followed by scaling, so chargebacks are not silently converted to zero spend.
 - KMeans and GMM candidate evaluation for configured `k` values.
@@ -109,13 +111,16 @@ on Python 3.13.
    git repository. Provenance therefore records the build as `unknown` in exactly the environment
    the audit trail exists for. Stamp the sha into the wheel at build time and read it from package
    metadata, falling back to git.
-6. **The correction horizon reprocesses unconditionally, and it is expensive.**
-   `backfill_as_of_dates` returns every completed date in `[as_of - 7, as_of)`, so a nightly run
-   performs up to eight full model selections (KMeans and GMM over k=3..10, twelve stability fits
-   each) rather than one. It also returns early if any historical correction is rejected by the
-   statistical gates, so one bad old date blocks that night's current date from publishing at all.
-   Both follow from Silver having no arrival timestamp, but they are cost and availability
-   decisions someone should confirm rather than inherit.
+6. **Correction-horizon cost and availability policy.** `backfill_as_of_dates` now compares each
+   candidate date's raw event-window multiset at the current Delta version with the version recorded
+   by its latest complete manifest row, and skips byte-identical windows. If Delta retention has
+   vacuumed the old version (or it otherwise cannot be compared), it corrects conservatively. A
+   rejected historical correction is logged and does not block the scheduled date: a historical gate
+   result must not silently leave serving on yesterday's cohort. This still reads two Spark windows
+   per changed-version candidate and treats rows outside the timestamp window as irrelevant; because
+   bot filtering is session-global, a late event outside a window but in a session inside it can in
+   principle change bot classification without being detected. Add reliable arrival semantics or
+   make bot filtering window-local before claiming this is a complete dependency detector.
 7. **Stability confidence intervals** are not reported, only a point estimate.
 8. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
