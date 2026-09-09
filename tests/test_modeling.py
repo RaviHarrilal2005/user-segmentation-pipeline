@@ -65,6 +65,13 @@ def test_gmm_is_a_real_challenger_not_decoration():
     assert gmm.passed_statistical_gates.any(), "GMM can never pass a gate; it is dead code"
 
 
+def test_stability_reports_a_descriptive_interval_and_sample_size():
+    candidates = train_and_select(_archetypes(), _config()).candidates
+    assert (candidates.stability_pairs > 0).all()
+    assert (candidates.stability_ari_ci_low <= candidates.stability_ari).all()
+    assert (candidates.stability_ari <= candidates.stability_ari_ci_high).all()
+
+
 def test_champion_must_beat_a_plain_spend_quantile_rule():
     """If the clusters are just spend bins, reject and ship the one-line rule."""
     rng = np.random.default_rng(3)

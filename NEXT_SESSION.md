@@ -125,7 +125,6 @@ on Python 3.13.
    bot filtering is session-global, a late event outside a window but in a session inside it can in
    principle change bot classification without being detected. Add reliable arrival semantics or
    make bot filtering window-local before claiming this is a complete dependency detector.
-7. **Stability confidence intervals** are not reported, only a point estimate.
 8. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
    genuinely independent drivers. `max_concurrent_runs: 1` in the job definition is what

@@ -56,11 +56,24 @@ class CandidateScore:
     inertia: float | None
     bic: float | None
     stability_ari: float
+    stability_ari_ci_low: float
+    stability_ari_ci_high: float
+    stability_pairs: int
     smallest_cluster_share: float
     largest_cluster_share: float
     ari_vs_spend_quantile: float
     passed_statistical_gates: bool
     gate_failures: str
+
+
+@dataclass(frozen=True)
+class StabilityEstimate:
+    """Point estimate and nonparametric interval for held-out stability."""
+
+    mean: float
+    ci_low: float
+    ci_high: float
+    pairs: int
 
 
 @dataclass
@@ -87,7 +100,9 @@ def _predict(model, Z: np.ndarray) -> np.ndarray:
     return np.asarray(model.predict(Z))
 
 
-def _stability_ari(X: np.ndarray, algorithm: str, k: int, seed: int, runs: int) -> float:
+def _stability_ari(
+    X: np.ndarray, algorithm: str, k: int, seed: int, runs: int
+) -> StabilityEstimate:
     """Repeated subsampling with common-held-out scoring.
 
     Each fit sees a random half and is scored only on rows it did not see.  Two fits
@@ -101,7 +116,7 @@ def _stability_ari(X: np.ndarray, algorithm: str, k: int, seed: int, runs: int) 
     n = len(X)
     half = max(k * 5, n // 2)
     if half >= n:
-        return float("nan")
+        return StabilityEstimate(float("nan"), float("nan"), float("nan"), 0)
     fits: list[tuple[np.ndarray, np.ndarray]] = []
     for _ in range(runs):
         rows = rng.choice(n, size=half, replace=False)
@@ -113,7 +128,13 @@ def _stability_ari(X: np.ndarray, algorithm: str, k: int, seed: int, runs: int) 
         common = np.intersect1d(out_a, out_b, assume_unique=True)
         if len(common) >= max(2 * k, 20):
             scores.append(adjusted_rand_score(labels_a[common], labels_b[common]))
-    return float(np.mean(scores)) if scores else float("nan")
+    if not scores:
+        return StabilityEstimate(float("nan"), float("nan"), float("nan"), 0)
+    values = np.asarray(scores, dtype=float)
+    # Pair scores share fits and held-out rows, so this is descriptive rather than
+    # a formal confidence guarantee.
+    low, high = np.quantile(values, [0.025, 0.975])
+    return StabilityEstimate(float(values.mean()), float(low), float(high), len(values))
 
 
 def _spend_quantile_baseline(spend: pd.Series, k: int) -> np.ndarray:
@@ -195,7 +216,10 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
             labels = getattr(model, "labels_", None)
             labels = np.asarray(labels) if labels is not None else _predict(model, Z)
             shares = np.bincount(labels, minlength=k) / len(labels)
-            ari = _stability_ari(Z, algorithm, k, config.random_state + k, config.bootstrap_runs)
+            stability = _stability_ari(
+                Z, algorithm, k, config.random_state + k, config.bootstrap_runs
+            )
+            ari = stability.mean
             sil = float(silhouette_score(Z, labels, sample_size=sample, random_state=config.random_state))
             baseline = _spend_quantile_baseline(clean["total_spend_usd"], k)
             baseline_ari = float(adjusted_rand_score(labels, baseline))
@@ -218,7 +242,8 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
                 algorithm, k, sil,
                 float(model.inertia_) if hasattr(model, "inertia_") else None,
                 float(model.bic(Z)) if hasattr(model, "bic") else None,
-                ari, float(shares.min()), float(shares.max()), baseline_ari,
+                ari, stability.ci_low, stability.ci_high, stability.pairs,
+                float(shares.min()), float(shares.max()), baseline_ari,
                 not failures, "; ".join(failures),
             ))
             fits[(algorithm, k)] = model
