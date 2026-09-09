@@ -74,8 +74,16 @@ def validate_business_outcome(
     approved_by: str = "offline-validation",
     approved_at: date | None = None,
     evidence_uri: str = "",
+    outcome_source: str = "measured",
 ) -> BusinessValidationResult:
-    """Validate post-segmentation outcomes against a spend-tier baseline."""
+    """Validate post-segmentation outcomes against a spend-tier baseline.
+
+    `outcome_source` is stamped into the minted `validation_id` and therefore into
+    `segment_run_manifest`. Demo outcomes are constructed to separate by segment, so
+    they approve by construction; without the stamp the resulting approval record is
+    indistinguishable in the manifest from one earned on measured behaviour, and the
+    record is the only thing standing between a demo and a served campaign.
+    """
     if criteria is None:
         criteria = BusinessOutcomeCriteria()
     if approved_at is None:
@@ -170,11 +178,14 @@ def validate_business_outcome(
             "; ".join(failures), spread, spread_low, spend_auc, both_auc, lift, lift_low
         )
 
+    if not outcome_source.strip():
+        raise ValueError("outcome_source must name where the outcomes came from")
     digest = hashlib.sha256(
         f"{as_of_date}|{spread:.6f}|{lift:.6f}|{len(frame)}".encode()
     ).hexdigest()[:16]
     approval = BusinessOutcomeApproval(
-        f"offline-{digest}", criteria.outcome_column, approved_by, approved_at, evidence_uri
+        f"{outcome_source}-{digest}", criteria.outcome_column,
+        approved_by, approved_at, evidence_uri,
     )
     return BusinessValidationResult(
         True, None, spread, spread_low, spend_auc, both_auc, lift, lift_low,

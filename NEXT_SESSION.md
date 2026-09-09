@@ -132,6 +132,12 @@ on Python 3.13.
      one-off additive provenance migration, but as a standing setting it means the table deciding
      what is servable silently absorbs any column a future bug adds. It is now enabled only while
      an existing manifest is genuinely missing a column this build writes.
+   - **A demo approval was indistinguishable from a real one.** `synthetic_future_outcomes`
+     builds outcomes that separate by segment, so validating against them approves by
+     construction, and the minted `validation_id` looked exactly like one earned on measured
+     behaviour once it reached `segment_run_manifest`. The id now carries an `outcome_source`
+     prefix -- `measured-` or `synthetic-` -- so the manifest records what a campaign was
+     signed off against.
    - **Business validation could approve on a subset, and was rigorous about one criterion only.**
      The outcome join is inner, so a partial outcome file silently shrank the evidence base;
      coverage is now measured and gated at 80%. The outcome-rate spread took max minus min over

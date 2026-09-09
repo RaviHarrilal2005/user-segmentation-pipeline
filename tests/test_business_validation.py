@@ -27,7 +27,9 @@ def test_approves_future_outcomes_that_beat_a_spend_tier_baseline():
         evidence_uri="https://example.test/report"
     )
     assert result.approved, result.reason
-    assert result.approval and result.approval.validation_id.startswith("offline-")
+    # The prefix names where the outcomes came from; it reaches segment_run_manifest
+    # and is what separates a demo sign-off from one earned on measured behaviour.
+    assert result.approval and result.approval.validation_id.startswith("measured-")
     assert result.auc_lift >= .01
 
 

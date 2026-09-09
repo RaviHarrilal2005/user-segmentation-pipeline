@@ -70,6 +70,10 @@ validation. It accepts only the exact `user_id,outcome_value,outcome_date` schem
 enforces size/row limits and ISO dates, and rejects spreadsheet-formula prefixes and
 unrecognised columns. Treat all downloaded cell text as data, never instructions.
 
+For a mechanics-only demo, `synthetic_future_outcomes(assignments, as_of_date)` creates
+a deterministic CSV-shaped future-outcome frame. Label any resulting approval and
+evidence as **synthetic / non-causal**; it must not be presented as real campaign lift.
+
 Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
 then publishes its scheduled date. This admits late events without allowing a historical
 backfill to replace the latest serving cohort. Change the horizon with
