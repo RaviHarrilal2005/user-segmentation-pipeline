@@ -21,7 +21,7 @@ parquet rewrite does.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from . import delta_io
@@ -142,12 +142,69 @@ def publish_run(
     return run_id
 
 
+WITHDRAWN = "withdrawn"
+
+
+def _resolved_manifest(spark: SparkSession, paths: TablePaths) -> DataFrame:
+    """One row per run_id: its latest status.
+
+    The manifest is append-only, so withdrawing a run adds a row rather than editing
+    the one already there. That keeps the record of what was served and when, which
+    is the point of the table; resolving to the newest row per run_id is what turns
+    that history into current state.
+    """
+    newest = Window.partitionBy("run_id").orderBy(
+        F.col("published_at").desc(), F.col("status").asc()
+    )
+    return (
+        delta_io.read(spark, paths.manifest)
+        .withColumn("_rank", F.row_number().over(newest))
+        .where(F.col("_rank") == 1)
+        .drop("_rank")
+    )
+
+
+def withdraw_run(
+    spark: SparkSession, paths: TablePaths, run_id: str, reason: str
+) -> str | None:
+    """Stop serving a published run, and say in the record why.
+
+    A run could be published but never un-published, so anything that reached the
+    manifest was servable forever -- including a run made to measure something rather
+    than to serve anyone. Deleting it is not the answer: `segment_history` is
+    append-only and the fact that it *was* served is exactly what an audit needs.
+    This appends a withdrawal instead, so the run keeps its history rows and its
+    manifest entry, and stops being eligible for serving.
+
+    Returns the run that serving falls back to, or None if nothing remains.
+    """
+    if not reason.strip():
+        raise ValueError("a withdrawal must record why; serving state is not changed silently")
+    if not delta_io.exists(spark, paths.manifest):
+        raise ValueError("no manifest exists, so no run has ever been published")
+
+    current = _resolved_manifest(spark, paths).where(F.col("run_id") == F.lit(run_id))
+    rows = current.limit(1).collect()
+    if not rows:
+        raise ValueError(f"run_id {run_id} is not in the manifest")
+    if rows[0]["status"] == WITHDRAWN:
+        return rebuild_current(spark, paths)
+
+    withdrawal = (
+        current.withColumn("status", F.lit(WITHDRAWN))
+        .withColumn("published_at", F.lit(datetime.now(tz=timezone.utc)).cast("timestamp"))
+        .withColumn("artifact_uri", F.lit(f"withdrawn: {reason}"))
+    )
+    delta_io.append(withdrawal, paths.manifest)
+    return rebuild_current(spark, paths)
+
+
 def latest_complete_run(spark: SparkSession, paths: TablePaths) -> str | None:
     """The newest complete *as-of date*, breaking same-date ties by publication."""
     if not delta_io.exists(spark, paths.manifest):
         return None
     rows = (
-        delta_io.read(spark, paths.manifest)
+        _resolved_manifest(spark, paths)
         .where(F.col("status") == "complete")
         .orderBy(
             F.col("as_of_date").desc(), F.col("published_at").desc(), F.col("run_id").desc()

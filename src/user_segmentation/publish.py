@@ -54,11 +54,44 @@ def _append(frame: pd.DataFrame, path: Path) -> None:
     _atomic_parquet(frame, path)
 
 
+WITHDRAWN = "withdrawn"
+
+
+def _resolved_manifest(paths: SnapshotPaths) -> pd.DataFrame:
+    """One row per run_id: its latest status. Mirrors `databricks.publish_delta`."""
+    manifest = pd.read_parquet(paths.manifest)
+    return (
+        manifest.sort_values(["published_at", "status"])
+        .groupby("run_id", as_index=False)
+        .tail(1)
+    )
+
+
+def withdraw_run(paths: SnapshotPaths, run_id: str, reason: str) -> str | None:
+    """Stop serving a published run, recording why. Append-only, like publication."""
+    if not reason.strip():
+        raise ValueError("a withdrawal must record why; serving state is not changed silently")
+    if not paths.manifest.exists():
+        raise ValueError("no manifest exists, so no run has ever been published")
+    resolved = _resolved_manifest(paths)
+    row = resolved[resolved["run_id"] == run_id]
+    if row.empty:
+        raise ValueError(f"run_id {run_id} is not in the manifest")
+    if row.iloc[0]["status"] == WITHDRAWN:
+        return rebuild_current(paths)
+    withdrawal = row.copy()
+    withdrawal["status"] = WITHDRAWN
+    withdrawal["published_at"] = pd.Timestamp.now(tz="UTC")
+    withdrawal["withdrawal_reason"] = reason
+    _append(withdrawal, paths.manifest)
+    return rebuild_current(paths)
+
+
 def latest_complete_run(paths: SnapshotPaths) -> str | None:
     if not paths.manifest.exists():
         return None
-    manifest = pd.read_parquet(paths.manifest)
-    complete = manifest[manifest["status"] == "complete"]
+    resolved = _resolved_manifest(paths)
+    complete = resolved[resolved["status"] == "complete"]
     if complete.empty:
         return None
     return complete.sort_values(["as_of_date", "published_at", "run_id"]).iloc[-1]["run_id"]

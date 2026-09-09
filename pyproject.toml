@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 segmentation-local = "user_segmentation.run:main"
 segmentation-job = "user_segmentation.databricks.job:main"
+segmentation-withdraw = "user_segmentation.databricks.withdraw:main"
 
 [project.optional-dependencies]
 tracking = ["mlflow>=2.14"]

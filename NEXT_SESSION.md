@@ -153,6 +153,18 @@ on Python 3.13.
      interval-checked spread; both models now score on identical folds so the lift is a paired
      per-fold difference that must clear zero, not merely average above it.
 
+10. **Publication now has an inverse.** Runtime measurement runs were published into
+   `workspace.segmentation_dev` while profiling, and one of them ended up in
+   `current_segments` -- because nothing could take a run out of serving. Anything that
+   reached the manifest was servable for good, and the only way to displace it was to publish
+   another run on a later `as_of_date`, which is a second problem rather than a fix.
+   `withdraw_run` appends a withdrawal row carrying the reason, and serving selection now
+   resolves each `run_id` to its latest status. Nothing is deleted: `segment_history` keeps all
+   six runs and 118,799 rows, and the manifest keeps both the publication and the withdrawal, so
+   the record still shows what was served and when. `segmentation-withdraw` is the operator
+   entry point. The two probe runs are withdrawn and serving is back on
+   `9e26b2f8-97fb-4f46-a86b-b283d23e144a` (as_of 2026-09-09, 19,814 users).
+
 ## Important unresolved issues
 
 1. **No business-outcome gate.** The spend-quantile ARI gate is a smoke alarm; an uneven monotonic

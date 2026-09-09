@@ -19,6 +19,7 @@ from user_segmentation.databricks.publish_delta import (
     publish_run,
     read_current,
     rebuild_current,
+    withdraw_run,
 )
 
 
@@ -192,3 +193,55 @@ def test_serving_is_a_whole_run_not_each_users_latest_row(spark, tmp_path):
     served = read_current(spark, paths).toPandas()
     assert set(served.user_id) == {"u1"}, "a stale cohort leaked into serving"
     assert set(served.run_id) == {"r2"}
+
+
+def test_a_published_run_can_be_withdrawn_and_serving_falls_back(spark, tmp_path):
+    """A run could reach the manifest but never leave it, so anything published was
+    servable forever -- including a run made to measure something rather than to serve
+    anyone. Withdrawal must be append-only: the fact that it WAS served is what an
+    audit needs, so the history rows and the original manifest entry both survive."""
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "good", "snap-good", _provenance())
+    publish_run(spark, _assignments(spark, "2026-02-02", ["Probe", "Probe"]), paths,
+                "probe", "snap-probe", _provenance())
+    assert latest_complete_run(spark, paths) == "probe"
+
+    fallback = withdraw_run(spark, paths, "probe", "runtime measurement, not a campaign")
+    assert fallback == "good"
+    served = read_current(spark, paths).toPandas()
+    assert set(served.run_id) == {"good"}
+    assert set(served.as_of_date) == {"2026-02-01"}
+
+    # nothing was deleted: both runs keep their history, and the manifest keeps both
+    # the original publication and the withdrawal
+    history = spark.read.format("delta").load(paths.history).toPandas()
+    assert set(history.run_id) == {"good", "probe"}
+    manifest = spark.read.format("delta").load(paths.manifest).toPandas()
+    assert len(manifest[manifest.run_id == "probe"]) == 2
+    assert "runtime measurement" in manifest[manifest.status == "withdrawn"].artifact_uri.item()
+
+
+def test_withdrawing_twice_is_idempotent_and_a_reason_is_required(spark, tmp_path):
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "good", "snap-good", _provenance())
+    publish_run(spark, _assignments(spark, "2026-02-02", ["Probe", "Probe"]), paths,
+                "probe", "snap-probe", _provenance())
+
+    with pytest.raises(ValueError, match="must record why"):
+        withdraw_run(spark, paths, "probe", "   ")
+    with pytest.raises(ValueError, match="not in the manifest"):
+        withdraw_run(spark, paths, "never-published", "typo")
+
+    assert withdraw_run(spark, paths, "probe", "probe run") == "good"
+    assert withdraw_run(spark, paths, "probe", "probe run") == "good"
+    assert read_current(spark, paths).toPandas().run_id.unique().tolist() == ["good"]
+
+
+def test_withdrawing_the_only_run_leaves_nothing_servable(spark, tmp_path):
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "only", "snap", _provenance())
+    assert withdraw_run(spark, paths, "only", "published in error") is None
+    assert latest_complete_run(spark, paths) is None
