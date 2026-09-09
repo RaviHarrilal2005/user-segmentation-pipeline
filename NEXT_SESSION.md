@@ -6,9 +6,8 @@ Last updated: 2026-09-09
 
 The project is a deliberately right-sized batch segmentation reference, not a distributed ML demo. Delta/Spark is intended for governed event ingestion and feature snapshots; sklearn is intended for the roughly 100k-row per-user modeling population.
 
-- Tests: the non-Spark suite passes (`17 passed`), as do the correction-horizon
-  Spark integration tests (`5 passed`) and the new Delta serving-date regression
-  (`2 passed`). Spark needs unsandboxed local socket access to start Py4J.
+- Tests: `49 passed` (full suite, Spark included). Spark needs unsandboxed local
+  socket access to start Py4J.
 - Lint: `ruff check .` passes.
 - Python environment: the `.venv` beside the project directory.
 - Project root: this repository.
@@ -64,8 +63,26 @@ on Python 3.13.
 6. **Databricks integration is built and tested locally.** `user_segmentation.databricks` holds
    schema contracts and `feature_snapshot_id`, the Spark feature builder, bot filtering, Delta
    publication, and the job driver. `databricks.yml` + `resources/segmentation_job.yml` define the
-   asset bundle. The authenticated dev bundle now validates against the real workspace; it has not
-   yet been deployed or run there.
+   asset bundle.
+7. **The pipeline has run end to end on the real workspace.** A `dev` deployment over 1,474,095
+   synthetic events and 20,000 users published 20,000 rows (`kmeans`, k=3, labels
+   Mid-spend/Active 7,982, Mid-spend/Dormant 6,165, High-spend/Active 5,853) into
+   `workspace.segmentation_dev`, with full provenance in `segment_run_manifest`. Four defects
+   surfaced that only a real workspace could expose:
+   - **Delta references were path-only.** The bundle passes Unity Catalog names, but the code
+     used `.load()`/`.save()`/`DeltaTable.forPath`, which treat a UC name as a relative path.
+     All Delta access now goes through `databricks/delta_io.py`, which resolves name-vs-path
+     once; the tests still pass paths and stay hermetic.
+   - **`package_name` was the import package.** Databricks resolves a wheel by its *distribution*
+     name, so `user_segmentation` failed with "wheel ... could not be found". It is now
+     `user_segmentation_pipeline`.
+   - **`.cache()` is rejected on serverless** (`[NOT_SUPPORTED_WITH_SERVERLESS] PERSIST TABLE`).
+     The bot-filter audit is now two single-pass aggregations instead.
+   - **The classic job cluster could not be created** — this workspace is serverless-only. The
+     job moved to a serverless `environments` block. Two things `new_cluster` used to carry are
+     now handled elsewhere and commented as such in `resources/segmentation_job.yml`: the UTC
+     session timezone that Spark/pandas parity depends on is set in `job.main()`, and driver
+     sizing is no longer expressible at all.
 
 ## Important unresolved issues
 
@@ -82,11 +99,25 @@ on Python 3.13.
    newest `as_of_date`, even when a historical correction publishes last. Silver has no trustworthy
    arrival timestamp, so it cannot yet target only changed dates/users; outside the horizon, an
    operator must request a manual backfill.
-4. **Production operation is untested.** The dev workspace/catalog/schema and auth profile are now
-   configured, but the bundle has not been deployed and no Databricks job has run. MLflow registry
-   configuration is likewise untested. Do not claim deployment readiness.
-5. **Stability confidence intervals** are not reported, only a point estimate.
-6. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
+4. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, the
+   `UNPAUSED` schedule, and MLflow experiment/registry wiring are all still untested. The run was
+   driven with explicit `--python-params`; the scheduled parameterisation
+   (`{{job.trigger.time.iso_date}}`) has never fired. The compute is Free-Edition-shaped
+   serverless, so cluster sizing behaviour on a paid workspace is also unobserved.
+5. **`code_version` is `unknown` on every deployed run.** `provenance.code_version` shells out to
+   `git rev-parse` against the installed package directory, and the wheel on Databricks carries no
+   git repository. Provenance therefore records the build as `unknown` in exactly the environment
+   the audit trail exists for. Stamp the sha into the wheel at build time and read it from package
+   metadata, falling back to git.
+6. **The correction horizon reprocesses unconditionally, and it is expensive.**
+   `backfill_as_of_dates` returns every completed date in `[as_of - 7, as_of)`, so a nightly run
+   performs up to eight full model selections (KMeans and GMM over k=3..10, twelve stability fits
+   each) rather than one. It also returns early if any historical correction is rejected by the
+   statistical gates, so one bad old date blocks that night's current date from publishing at all.
+   Both follow from Silver having no arrival timestamp, but they are cost and availability
+   decisions someone should confirm rather than inherit.
+7. **Stability confidence intervals** are not reported, only a point estimate.
+8. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
    genuinely independent drivers. `max_concurrent_runs: 1` in the job definition is what
    actually prevents concurrent runs today.
@@ -103,15 +134,16 @@ on Python 3.13.
   contains Delta `silver_events` and `feature_snapshots` tables. `silver_events` has
   1,474,095 rows / 19,870 users dated 2026-08-10 through 2026-09-08, comfortably
   inside the driver population boundary for a 2026-09-09 run.
-- `databricks bundle validate -t dev` passes after setting the dev catalog override
-  to `workspace`. Deployment has not been attempted; review the serverless compute
-  choice before starting a job.
+- Deployed and run: `databricks bundle deploy -t dev` then `bundle run segmentation_nightly`.
+  The workspace accepts serverless compute only, so that was a constraint rather than a choice.
+- Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
+  which is gitignored, so no workspace-specific catalog or personal address is committed.
 
 The MCP server intentionally exposes only version/profile status, job discovery, and Unity Catalog discovery. It does not allow arbitrary shell commands, writes, job runs, grants, or secrets operations.
 
 ## Suggested first resumed work
 
-1. Deploy the validated bundle to `dev`, then run and observe the first job.
+1. Stamp the build sha into the wheel so deployed runs stop recording `code_version=unknown`.
 2. Add the business-validation gate before enabling any campaign-facing output.
 3. Resolve net-vs-gross revenue semantics with the product owner.
 4. Add a reliable Silver arrival timestamp if targeted late-event corrections are needed; otherwise
@@ -120,6 +152,8 @@ The MCP server intentionally exposes only version/profile status, job discovery,
 
 ## Useful files
 
+- `src/user_segmentation/databricks/delta_io.py` — the single place that decides whether a
+  Delta reference is a Unity Catalog name or a path.
 - `README.md` — local setup and pipeline scope.
 - `docs/DESIGN.md` — revised design decisions.
 - `src/user_segmentation/features.py` — feature-snapshot contract.
@@ -130,3 +164,19 @@ The MCP server intentionally exposes only version/profile status, job discovery,
 - `tests/test_spark_parity.py` — asserts the Spark and pandas builders agree; the guard against
   silent drift between the two implementations of one feature contract.
 - `tests/` — regression tests added during adversarial review.
+
+## Reproducing the workspace run
+
+The source table is synthetic and was generated for validation, not shipped with the repo.
+It holds four behavioural archetypes chosen so the clusters are *not* a spend ordering,
+which is what lets the run clear `max_baseline_ari` on structure the spend-quantile rule
+cannot reproduce.
+
+```bash
+databricks bundle deploy -t dev
+databricks bundle run segmentation_nightly -t dev --python-params \
+  '--events,workspace.segmentation_dev.silver_events,--feature-snapshots,workspace.segmentation_dev.feature_snapshots,--history,workspace.segmentation_dev.segment_history,--manifest,workspace.segmentation_dev.segment_run_manifest,--current,workspace.segmentation_dev.current_segments,--as-of-date,2026-09-08'
+```
+
+The explicit `--python-params` override is what a manual run needs; the scheduled run
+substitutes `{{job.trigger.time.iso_date}}` for `--as-of-date` and has not been exercised.
