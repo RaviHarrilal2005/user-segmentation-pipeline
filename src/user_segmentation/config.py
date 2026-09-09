@@ -33,7 +33,16 @@ class SegmentationConfig:
     correction_horizon_days: int = 7
     random_state: int = 42
     k_values: tuple[int, ...] = tuple(range(3, 11))
-    bootstrap_runs: int = 12
+    # Resamples per candidate; pairs scored is bootstrap_runs choose 2, so this is
+    # the runtime lever. Lowered from 12 to 6 after measuring the deployed job:
+    # stability resampling was 889.6s of a 1164.8s run, and 6 runs costs 57% of
+    # the 12-run time across the whole grid. It buys that honestly, in precision
+    # rather than in what the number means -- the k=10 KMeans estimate moves
+    # 0.9425 to 0.9057, far above the 0.60 gate. The cost lands on the reported
+    # interval: at 6 runs only 15 pairs are scored, so the reported
+    # stability_ari_spread bounds sit close to the plain range of those scores.
+    # Raise this, not the fitting budget, if the interval needs to mean more.
+    bootstrap_runs: int = 6
     # One fitting budget, used for the production fit AND the stability resamples.
     # They must never diverge. A stability estimate produced with fewer restarts
     # measures a worse-fitting estimator than the one that ships, and it does not

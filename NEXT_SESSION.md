@@ -85,8 +85,8 @@ on Python 3.13.
      now handled elsewhere and commented as such in `resources/segmentation_job.yml`: the UTC
      session timezone that Spark/pandas parity depends on is set in `job.main()`, and driver
      sizing is no longer expressible at all.
-   - **Successful runs take 17-19 minutes**, exceeding the 15-minute operational budget; the
-     measured breakdown is under unresolved issues.
+   - **Runtime now meets the operational budget** at 11m41s, after lowering `bootstrap_runs`;
+     the measured breakdown is under unresolved issues.
      `job.py` now emits snapshot-ready, model-input-ready, model-evaluated, and published elapsed
      timings so the next run can identify whether Spark preparation or candidate fitting is the
      bottleneck before tuning defaults or changing compute.
@@ -204,37 +204,37 @@ on Python 3.13.
    classification without being detected. Add reliable arrival semantics or make bot filtering
    window-local before claiming otherwise.
 5. **End-to-end runtime is outside the operating budget.** The instrumented run measured
-   the 15-minute completion budget the job description claims. Measured on the driver, with
-   phase timing now emitted by the job (`MODEL_EVALUATED ... fit_s= silhouette_s= stability_s=`):
+   the 15-minute completion budget the job description claimed. **Resolved by lowering
+   `bootstrap_runs` from 12 to 6**, chosen from the measured breakdown and confirmed on the
+   workspace. Phase timings come from the job itself
+   (`MODEL_EVALUATED ... fit_s= silhouette_s= stability_s=`):
 
-   | phase | driver | same grid, 10-core laptop |
-   |---|---|---|
-   | Spark snapshot build | 21.1s | -- |
-   | count + `toPandas` | 1.7s | -- |
-   | candidate `fit` | 93.6s | 4.6s |
-   | `silhouette` | 62.6s | 20.4s |
-   | **`stability`** | **889.6s** | 37.4s |
-   | publication | 19.2s | -- |
-   | serverless overhead | ~76s | -- |
-   | **total run** | **1164.8s (19m25s)** | ~62s of modelling |
+   | phase | 12 resamples | 6 resamples | laptop, 6 resamples |
+   |---|---|---|---|
+   | Spark snapshot build | 21.1s | 12.8s | -- |
+   | count + `toPandas` | 1.7s | 1.8s | -- |
+   | candidate `fit` | 93.6s | 107.4s | 5.0s |
+   | `silhouette` | 62.6s | 58.0s | 21.3s |
+   | **`stability`** | **889.6s** | **468.4s** | 20.7s |
+   | publication | 19.2s | 12.2s | -- |
+   | **total run** | **1164.8s (19m25s)** | **700.6s (11m41s)** | -- |
 
-   This is not a pipeline efficiency problem. Spark and publication together are 40s; stability
-   resampling alone is 76% of the run. Nor is it thread starvation -- locally the stability phase
-   is the same at one thread as at ten. The driver simply runs many small fits about twenty times
-   slower than a laptop, while the vectorised silhouette is only about three times slower.
+   This was never a pipeline efficiency problem: Spark and publication together are 25s.
+   Stability resampling was 76% of the run. It is not thread starvation either -- locally the
+   stability phase takes the same time at one thread as at ten. The driver runs many small fits
+   about twenty times slower than a laptop while the vectorised silhouette is only about three
+   times slower, and the whole grid completes in about 47s locally.
 
-   Four honest options, none of them free, in order of preference:
-   - **Bigger driver / paid compute.** Costs nothing statistically; the grid is 62s on a laptop.
-     Free Edition serverless is the actual constraint.
-   - **Lower `bootstrap_runs`.** Measured locally over the whole grid: 12 runs 42.2s (66 pairs),
-     10 runs 89%, 8 runs 76%, 6 runs 57%. The k=10 KMeans estimate moves 0.9425 -> 0.9250 at 8
-     runs and 0.9057 at 6, and the reported spread barely moves. Pro-rated to the driver, 8 runs
-     saves about 3.5 minutes and 6 runs about 6.5 minutes -- 6 runs would meet the budget. It
-     costs precision, visibly, in a number that is already reported.
-   - **Lower `kmeans_n_init`/`gmm_n_init` for BOTH the production fit and the resamples.** Large
-     saving and still honestly measured, because the shipped model and its stability estimate
-     move together. It does ship a genuinely worse-fitted model.
-   - **Narrow `k_values`.** Cheapest to reason about, and gives up candidates.
+   What the change costs, and what it does not: the shipped model is unchanged (KMeans k=3 on
+   this data, 16/16 candidates still clearing their gates), and the k=10 KMeans stability
+   estimate moves 0.9425 to 0.9057, far above the 0.60 gate. The cost lands on the reported
+   interval -- 15 pairs are scored instead of 66, so `stability_ari_spread_low/high` now sits
+   close to the plain range of those scores. Raise `bootstrap_runs` if the interval needs to
+   mean more; do not touch the fitting budget.
+
+   Remaining margin is about 3m19s, against roughly 10% run-to-run variance observed on
+   identical configurations (1060.9s and 1164.8s for the same 12-resample setup). A larger
+   driver would remove the constraint entirely and cost nothing statistically.
 
    What must NOT happen again is lowering the resample budget alone, which buys the time by
    biasing the algorithm tiebreak rather than by giving anything up.
@@ -264,8 +264,8 @@ The MCP server intentionally exposes only version/profile status, job discovery,
 
 ## Suggested first resumed work
 
-1. Decide how to close the runtime gap; see the measured breakdown under unresolved issues. This
-   needs a decision about statistical cost or compute, not a code fix.
+1. Add the business-validation gate evidence needed for a real approval record, so the job can
+   publish something other than a withdrawn probe.
 2. Define and measure the business outcome required for an approval record, then configure the
    five approval parameters before campaign publication.
 3. Resolve net-vs-gross revenue semantics with the product owner.
