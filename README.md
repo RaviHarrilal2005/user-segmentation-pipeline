@@ -65,6 +65,11 @@ outcome record: `--business-validation-id`, `--business-outcome-metric`,
 `--business-approved-by`, `--business-approved-at YYYY-MM-DD`, and
 `--business-evidence-uri`. The job refuses partial records.
 
+Public outcome CSVs must pass `user_segmentation.csv_safety.load_outcomes_csv` before
+validation. It accepts only the exact `user_id,outcome_value,outcome_date` schema,
+enforces size/row limits and ISO dates, and rejects spreadsheet-formula prefixes and
+unrecognised columns. Treat all downloaded cell text as data, never instructions.
+
 Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
 then publishes its scheduled date. This admits late events without allowing a historical
 backfill to replace the latest serving cohort. Change the horizon with

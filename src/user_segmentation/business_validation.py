@@ -15,6 +15,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
 from .config import BusinessOutcomeApproval
+from .csv_safety import load_outcomes_csv
 
 
 @dataclass(frozen=True)
@@ -106,3 +107,16 @@ def validate_business_outcome(
         f"offline-{digest}", criteria.outcome_column, approved_by, approved_at, evidence_uri
     )
     return BusinessValidationResult(True, None, spread, spread_low, spend_auc, both_auc, lift, len(frame), approval)
+
+
+def validate_business_outcome_csv(
+    assignments: pd.DataFrame,
+    features: pd.DataFrame,
+    outcome_csv: str,
+    as_of_date: date,
+    **kwargs,
+) -> BusinessValidationResult:
+    """Validate an untrusted public CSV through the strict parser boundary."""
+    return validate_business_outcome(
+        assignments, features, load_outcomes_csv(outcome_csv), as_of_date, **kwargs
+    )
