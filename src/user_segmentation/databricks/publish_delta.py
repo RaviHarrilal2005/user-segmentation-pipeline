@@ -41,6 +41,17 @@ class TablePaths:
     current: str
 
 
+def _manifest_is_missing_columns(spark: SparkSession, manifest: str, columns) -> bool:
+    """Whether an existing manifest predates a column this build writes.
+
+    A table that does not exist yet is created with the full schema and needs no
+    merge, so only a real migration turns merging on.
+    """
+    if not delta_io.exists(spark, manifest):
+        return False
+    return bool(set(columns) - set(delta_io.read(spark, manifest).columns))
+
+
 def _run_already_committed(spark: SparkSession, paths: TablePaths, run_id: str) -> bool:
     if not delta_io.exists(spark, paths.manifest):
         return False
@@ -115,9 +126,16 @@ def publish_run(
                 "business_approved_by string, business_approved_at string, "
                 "business_evidence_uri string"),
     )
-    # This additive, named provenance migration is deliberate. All other appends
-    # retain mergeSchema=false so an unexpected assignment column still fails fast.
-    delta_io.append(manifest_row, paths.manifest, merge_schema=True)
+    # Schema merging is enabled only while an existing manifest is genuinely missing
+    # columns this build writes -- the one-off provenance migration -- and is off
+    # again on the very next append. Leaving it on permanently would mean the run
+    # manifest, the table that decides what is servable, silently absorbs any column
+    # a future bug adds. A migration is an event, not a setting.
+    delta_io.append(
+        manifest_row,
+        paths.manifest,
+        merge_schema=_manifest_is_missing_columns(spark, paths.manifest, manifest_row.columns),
+    )
     # ------------------------------------------------------------------------
 
     rebuild_current(spark, paths)

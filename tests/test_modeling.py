@@ -68,8 +68,8 @@ def test_gmm_is_a_real_challenger_not_decoration():
 def test_stability_reports_a_descriptive_interval_and_sample_size():
     candidates = train_and_select(_archetypes(), _config()).candidates
     assert (candidates.stability_pairs > 0).all()
-    assert (candidates.stability_ari_ci_low <= candidates.stability_ari).all()
-    assert (candidates.stability_ari <= candidates.stability_ari_ci_high).all()
+    assert (candidates.stability_ari_spread_low <= candidates.stability_ari).all()
+    assert (candidates.stability_ari <= candidates.stability_ari_spread_high).all()
 
 
 def test_champion_must_beat_a_plain_spend_quantile_rule():
@@ -153,3 +153,37 @@ def test_high_value_tail_is_flagged_alongside_the_cluster():
         assignments[assignments.high_value_tail].user_id, "total_spend_usd"
     ]
     assert (flagged >= threshold).all()
+
+
+def test_stability_resamples_use_the_production_fitting_budget():
+    """The stability estimate must describe the estimator that actually ships.
+
+    A cheaper resample fit does not degrade the two algorithms equally -- KMeans
+    depends far more on restarts than GMM -- so it biases the algorithm-neutral
+    tiebreak rather than just adding noise. This asserts the budget, not the score,
+    because the score is data-dependent and the invariant is not.
+    """
+    from user_segmentation.modeling import _fit, n_init_for
+
+    config = SegmentationConfig(as_of_date=date(2026, 2, 1))
+    rng = np.random.default_rng(0)
+    Z = np.vstack([rng.normal(loc, 0.4, size=(60, 3)) for loc in (-3.0, 0.0, 3.0)])
+
+    for algorithm, expected in (("kmeans", config.kmeans_n_init), ("gmm", config.gmm_n_init)):
+        assert n_init_for(algorithm, config) == expected
+        model = _fit(algorithm, 3, config.random_state, Z, n_init_for(algorithm, config))
+        assert model.n_init == expected, (
+            f"{algorithm} fit used n_init={model.n_init}, not the configured {expected}"
+        )
+
+
+def test_the_reported_stability_interval_is_not_called_a_confidence_interval():
+    """Pair scores share fits and held-out rows, so the bounds have no coverage."""
+    from user_segmentation.modeling import StabilityEstimate
+
+    assert set(StabilityEstimate.__dataclass_fields__) == {
+        "mean", "spread_low", "spread_high", "pairs",
+    }
+    assert "not a confidence interval" in " ".join(
+        StabilityEstimate.__doc__.lower().split()
+    )

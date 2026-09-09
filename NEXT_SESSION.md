@@ -103,6 +103,44 @@ on Python 3.13.
    vendoring the source into a notebook, say -- takes the stamp with it and silently restores
    `unknown`.
 
+9. **The business-validation and stability work was reviewed and corrected.** Six defects, all
+   found by reading the commits rather than by a failing test:
+   - **The stability estimator measured a different model than the one that ships.** The resample
+     fits had been dropped to `n_init=1` (from 30 for KMeans, 5 for GMM) as a cost saving. On the
+     20k-user workspace data that costs KMeans 0.185 ARI at k=6 and 0.207 at k=10 while barely
+     moving GMM, because KMeans depends far more on restarts. Stability is the algorithm-neutral
+     tiebreak between the two finalists, so the saving biased that tiebreak toward GMM by
+     construction -- the same defect class that ranking candidates on silhouette used to cause,
+     reversed. It bought 2.3s versus 0.2s on the worst candidate, roughly twenty seconds across
+     the grid of a seventeen-minute run. `n_init` is now a required argument of `_fit`, supplied
+     from `kmeans_n_init`/`gmm_n_init` for both the production fit and the resamples, with a test
+     asserting they cannot diverge. Tune cost with `bootstrap_runs`, which pays in precision and
+     shows up in the reported interval. On this dataset the selected model did not change --
+     k=3 is stable enough that restarts do not matter there -- so this was a latent bias, not a
+     wrong published model.
+   - **The reported stability bounds were named a confidence interval.** They are the 2.5th and
+     97.5th percentiles of pairwise scores that share fits and held-out rows, so they have no
+     coverage guarantee. Renamed to `stability_ari_spread_low`/`_high`.
+   - **The approval record polluted `config_digest`.** `business_outcome_approval` lives on
+     `SegmentationConfig` and so was swept into `asdict`, meaning two identical models signed off
+     by different people hashed differently. The digest exists to tell runs apart by what can
+     change a result; an approver cannot.
+   - **The approval gate ran after the model fit.** It checks a config field known at
+     argument-parse time, so an unapproved run spent most of seventeen minutes before rejecting.
+     It is a precondition and is now checked before any Spark work.
+   - **`mergeSchema=true` was left on permanently for the run manifest.** That was enabled for a
+     one-off additive provenance migration, but as a standing setting it means the table deciding
+     what is servable silently absorbs any column a future bug adds. It is now enabled only while
+     an existing manifest is genuinely missing a column this build writes.
+   - **Business validation could approve on a subset, and was rigorous about one criterion only.**
+     The outcome join is inner, so a partial outcome file silently shrank the evidence base;
+     coverage is now measured and gated at 80%. The outcome-rate spread took max minus min over
+     the segments and then applied a plain 1.96-sigma bound to that selection, which is a
+     winner's-curse estimate that tightens as you search more segments; the bound is now widened
+     by the number of pairwise comparisons. And the AUC lift was a bare point estimate beside an
+     interval-checked spread; both models now score on identical folds so the lift is a paired
+     per-fold difference that must clear zero, not merely average above it.
+
 ## Important unresolved issues
 
 1. **No business-outcome gate.** The spend-quantile ARI gate is a smoke alarm; an uneven monotonic
@@ -111,9 +149,12 @@ on Python 3.13.
    conversion/retention differentiation, or incremental predictive value against an explicit
    spend-tier baseline before it can issue that approval.
    `business_validation.py` now implements those offline criteria for public or synthetic outcome
-   data. Its synthetic 120-user demonstration approved with a 65.0-point future-outcome spread,
-   51.6-point lower interval bound, and 0.321 AUC lift over spend tiers; this validates the gate's
-   mechanics, not causal business impact.
+   data. On the 120-user fixture in `tests/test_business_validation.py` it approves with a
+   38.3-point outcome-rate spread (22.3-point lower bound after correcting for having searched
+   the segments for extremes) and a 0.297 AUC lift whose paired lower bound is 0.049. Read that
+   lift with care: the spend baseline scores 0.354 there, below chance, because spend is
+   independent of the outcome by construction. The fixture validates the gate's mechanics, not
+   causal business impact.
 2. **Feature policy requires product ownership.** Decide whether `total_spend_usd` means net
    revenue (including refunds) or gross purchases plus an explicit refund feature. The signed
    transform preserves negative values but does not resolve the semantic choice.

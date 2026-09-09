@@ -111,6 +111,19 @@ def business_approval_error(config: SegmentationConfig) -> str | None:
 
 def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) -> int:
     started = perf_counter()
+    # A precondition, not a result: the approval record is fully known before any
+    # Spark work starts. Checking it after `train_and_select` -- as this did -- spent
+    # the whole pipeline, most of a seventeen-minute run, to reject on a config field
+    # that was readable at argument-parse time.
+    approval_error = business_approval_error(config)
+    if approval_error:
+        print(f"REJECTED as_of_date={config.as_of_date.isoformat()} feature_version={FEATURE_VERSION}")
+        print(
+            "  Campaign publication requires business-outcome approval: "
+            f"{approval_error} is missing."
+        )
+        return 2
+
     snapshot = build_snapshot(spark, paths, config)
     snapshot_id, audit = snapshot.snapshot_id, snapshot.audit
     print(f"SNAPSHOT_READY feature_snapshot_id={snapshot_id} elapsed_s={perf_counter() - started:.1f}")
@@ -132,15 +145,6 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
     if not result.production_eligible:
         print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
         print(f"  {result.rejection_reason}")
-        return 2
-
-    approval_error = business_approval_error(config)
-    if approval_error:
-        print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
-        print(
-            "  Campaign publication requires business-outcome approval: "
-            f"{approval_error} is missing."
-        )
         return 2
 
     provenance = RunProvenance.build(

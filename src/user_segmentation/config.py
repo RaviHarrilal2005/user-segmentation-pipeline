@@ -34,6 +34,14 @@ class SegmentationConfig:
     random_state: int = 42
     k_values: tuple[int, ...] = tuple(range(3, 11))
     bootstrap_runs: int = 12
+    # One fitting budget, used for the production fit AND the stability resamples.
+    # They must never diverge. A stability estimate produced with fewer restarts
+    # measures a worse-fitting estimator than the one that ships, and it does not
+    # penalise the algorithms equally: KMeans depends far more on restarts than GMM,
+    # so a cheaper resample fit quietly biases the algorithm-neutral tiebreak. Tune
+    # cost with `bootstrap_runs`, which costs precision honestly, not with these.
+    kmeans_n_init: int = 30
+    gmm_n_init: int = 5
     min_cluster_share: float = 0.01
     max_cluster_share: float = 0.80
     min_silhouette: float = 0.10

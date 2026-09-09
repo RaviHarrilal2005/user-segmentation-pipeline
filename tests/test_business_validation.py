@@ -55,3 +55,90 @@ def test_csv_validation_uses_the_safe_parser(tmp_path):
         validate_business_outcome_csv(
             assignments, features, str(path), date(2026, 2, 1), approved_at=date(2026, 3, 15)
         )
+
+
+def test_partial_outcome_coverage_is_rejected_not_silently_approved():
+    """The outcome join is inner, so a partial file shrinks the evidence base.
+
+    A campaign approved on a convenient tenth of the population is not an approved
+    campaign, and nothing downstream can tell the difference from a user count.
+    """
+    assignments, features, outcomes = _frames()
+    result = validate_business_outcome(
+        assignments, features, outcomes.head(40), date(2026, 2, 1),
+        approved_at=date(2026, 3, 15),
+    )
+    assert not result.approved
+    assert "cover" in result.reason
+    assert result.coverage == pytest.approx(40 / 120)
+    assert result.approval is None
+
+
+def test_coverage_is_reported_on_an_approved_result():
+    result = validate_business_outcome(
+        *_frames(), date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        evidence_uri="https://example.test/report",
+    )
+    assert result.approved and result.coverage == 1.0
+
+
+def test_the_spread_interval_widens_with_the_number_of_segments_searched():
+    """Max-minus-min over k segments is a selected statistic, not a fixed pair.
+
+    The naive 1.96-sigma bound ignores that the extremes were chosen for being
+    extreme, so it certifies spreads that multiple comparisons alone would produce.
+    Splitting the same users into more segments must not tighten the bound.
+    """
+    from user_segmentation.business_validation import BusinessOutcomeCriteria
+
+    rng = np.random.default_rng(11)
+    n = 400
+    two = np.repeat(["A", "B"], n // 2)
+    many = np.tile(["A", "B", "C", "D"], n // 4)
+    spend = rng.lognormal(3, 0.5, n)
+    users = [f"u{i}" for i in range(n)]
+    outcome = rng.binomial(1, np.where(two == "A", 0.7, 0.2))
+    criteria = BusinessOutcomeCriteria(min_outcome_coverage=0.0)
+
+    def run(labels):
+        return validate_business_outcome(
+            pd.DataFrame({"user_id": users, "segment_label": labels}),
+            pd.DataFrame({"user_id": users, "total_spend_usd": spend}),
+            pd.DataFrame({"user_id": users, "outcome_value": outcome,
+                          "outcome_date": "2026-03-01"}),
+            date(2026, 2, 1), criteria=criteria, approved_at=date(2026, 3, 15),
+        )
+
+    fewer, more = run(two), run(many)
+    penalty_fewer = fewer.outcome_rate_spread - fewer.spread_low
+    penalty_more = more.outcome_rate_spread - more.spread_low
+    assert penalty_more > penalty_fewer, "searching more segments must widen the bound"
+
+
+def test_the_auc_lift_carries_its_own_uncertainty():
+    """The spread was reported with an interval while the lift was a bare mean.
+
+    Both are now paired per-fold estimates on identical splits, so a lift that is
+    positive on average but indistinguishable from zero cannot approve a campaign.
+    """
+    result = validate_business_outcome(
+        *_frames(), date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        evidence_uri="https://example.test/report",
+    )
+    assert result.auc_lift_low <= result.auc_lift
+    assert result.auc_lift_low > 0, "an approved run must clear zero, not merely average above it"
+
+
+def test_noise_segments_are_not_approved():
+    """Labels unrelated to the outcome must fail both criteria, not squeak past one."""
+    rng = np.random.default_rng(7)
+    n = 300
+    users = [f"u{i}" for i in range(n)]
+    result = validate_business_outcome(
+        pd.DataFrame({"user_id": users, "segment_label": rng.choice(["A", "B"], n)}),
+        pd.DataFrame({"user_id": users, "total_spend_usd": rng.lognormal(3, .5, n)}),
+        pd.DataFrame({"user_id": users, "outcome_value": rng.binomial(1, .4, n),
+                      "outcome_date": "2026-03-01"}),
+        date(2026, 2, 1), approved_at=date(2026, 3, 15),
+    )
+    assert not result.approved and result.approval is None

@@ -56,8 +56,8 @@ class CandidateScore:
     inertia: float | None
     bic: float | None
     stability_ari: float
-    stability_ari_ci_low: float
-    stability_ari_ci_high: float
+    stability_ari_spread_low: float
+    stability_ari_spread_high: float
     stability_pairs: int
     smallest_cluster_share: float
     largest_cluster_share: float
@@ -68,11 +68,17 @@ class CandidateScore:
 
 @dataclass(frozen=True)
 class StabilityEstimate:
-    """Point estimate and nonparametric interval for held-out stability."""
+    """Point estimate and observed spread of the pairwise held-out ARI scores.
+
+    The bounds are the 2.5th and 97.5th percentiles of the pair scores, NOT a
+    confidence interval: the pairs share fits and held-out rows, so they are far from
+    independent and the interval has no coverage guarantee.  It is named for what it
+    is so a reader does not quote it as one.
+    """
 
     mean: float
-    ci_low: float
-    ci_high: float
+    spread_low: float
+    spread_high: float
     pairs: int
 
 
@@ -90,11 +96,25 @@ def _preprocessor() -> Pipeline:
     return Pipeline([("signed_log1p", SignedLog1p()), ("scale", StandardScaler())])
 
 
-def _fit(algorithm: str, k: int, seed: int, Z: np.ndarray, *, stability_fit: bool = False):
-    """Fit a candidate; held-out resamples need one seeded fit, not exhaustive restarts."""
+def n_init_for(algorithm: str, config: SegmentationConfig) -> int:
+    """The restart budget for one algorithm. The single source for every fit."""
+    return config.kmeans_n_init if algorithm == "kmeans" else config.gmm_n_init
+
+
+def _fit(algorithm: str, k: int, seed: int, Z: np.ndarray, n_init: int):
+    """Fit one candidate.
+
+    `n_init` is required rather than defaulted so no call site can quietly fit with a
+    different restart budget than the model that ships.  A previous version gave the
+    stability resamples `n_init=1`: on this data that cost KMeans 0.19-0.21 ARI at
+    k=6..10 while barely moving GMM, which biased the algorithm-neutral tiebreak
+    toward GMM by construction -- the same class of defect, in the opposite
+    direction, that ranking every candidate on silhouette used to cause.  It bought
+    about two seconds per candidate.
+    """
     if algorithm == "kmeans":
-        return KMeans(n_clusters=k, n_init=1 if stability_fit else 30, random_state=seed).fit(Z)
-    return GaussianMixture(n_components=k, n_init=1 if stability_fit else 5, random_state=seed).fit(Z)
+        return KMeans(n_clusters=k, n_init=n_init, random_state=seed).fit(Z)
+    return GaussianMixture(n_components=k, n_init=n_init, random_state=seed).fit(Z)
 
 
 def _predict(model, Z: np.ndarray) -> np.ndarray:
@@ -102,7 +122,7 @@ def _predict(model, Z: np.ndarray) -> np.ndarray:
 
 
 def _stability_ari(
-    X: np.ndarray, algorithm: str, k: int, seed: int, runs: int
+    X: np.ndarray, algorithm: str, k: int, seed: int, runs: int, n_init: int
 ) -> StabilityEstimate:
     """Repeated subsampling with common-held-out scoring.
 
@@ -122,9 +142,7 @@ def _stability_ari(
     for _ in range(runs):
         rows = rng.choice(n, size=half, replace=False)
         held_out = np.setdiff1d(np.arange(n), rows, assume_unique=False)
-        model = _fit(
-            algorithm, k, int(rng.integers(2**31 - 1)), X[rows], stability_fit=True
-        )
+        model = _fit(algorithm, k, int(rng.integers(2**31 - 1)), X[rows], n_init)
         fits.append((_predict(model, X), held_out))
     scores = []
     for (labels_a, out_a), (labels_b, out_b) in combinations(fits, 2):
@@ -134,8 +152,6 @@ def _stability_ari(
     if not scores:
         return StabilityEstimate(float("nan"), float("nan"), float("nan"), 0)
     values = np.asarray(scores, dtype=float)
-    # Pair scores share fits and held-out rows, so this is descriptive rather than
-    # a formal confidence guarantee.
     low, high = np.quantile(values, [0.025, 0.975])
     return StabilityEstimate(float(values.mean()), float(low), float(high), len(values))
 
@@ -215,12 +231,13 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
     fits: dict[tuple[str, int], object] = {}
     for algorithm in config.algorithms:
         for k in config.k_values:
-            model = _fit(algorithm, k, config.random_state, Z)
+            model = _fit(algorithm, k, config.random_state, Z, n_init_for(algorithm, config))
             labels = getattr(model, "labels_", None)
             labels = np.asarray(labels) if labels is not None else _predict(model, Z)
             shares = np.bincount(labels, minlength=k) / len(labels)
             stability = _stability_ari(
-                Z, algorithm, k, config.random_state + k, config.bootstrap_runs
+                Z, algorithm, k, config.random_state + k, config.bootstrap_runs,
+                n_init_for(algorithm, config),
             )
             ari = stability.mean
             sil = float(silhouette_score(Z, labels, sample_size=sample, random_state=config.random_state))
@@ -245,7 +262,7 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
                 algorithm, k, sil,
                 float(model.inertia_) if hasattr(model, "inertia_") else None,
                 float(model.bic(Z)) if hasattr(model, "bic") else None,
-                ari, stability.ci_low, stability.ci_high, stability.pairs,
+                ari, stability.spread_low, stability.spread_high, stability.pairs,
                 float(shares.min()), float(shares.max()), baseline_ari,
                 not failures, "; ".join(failures),
             ))

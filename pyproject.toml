@@ -7,6 +7,10 @@ dependencies = [
   "numpy>=1.26",
   "pandas>=2.2",
   "scikit-learn>=1.5",
+  # Imported directly by business_validation for the selection-corrected spread bound
+  # and the paired AUC-lift interval. It arrives transitively with scikit-learn, but a
+  # direct import belongs in the direct dependencies.
+  "scipy>=1.11",
   "pyarrow>=16",
 ]
 

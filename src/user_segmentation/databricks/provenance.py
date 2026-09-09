@@ -60,9 +60,19 @@ def code_version() -> str:
     return _git_code_version() or _stamped_code_version() or "unknown"
 
 
+# Recorded in its own manifest columns, and cannot change a model result, so it must
+# not perturb the digest: two identical models approved by different people are the
+# same model, and a digest that disagrees is useless for comparing runs.
+_NON_MODEL_CONFIG_FIELDS = frozenset({"business_outcome_approval"})
+
+
 def config_digest(config: SegmentationConfig) -> str:
     """Stable hash of every knob that can change a result."""
-    payload = "|".join(f"{k}={v}" for k, v in sorted(asdict(config).items()))
+    payload = "|".join(
+        f"{k}={v}"
+        for k, v in sorted(asdict(config).items())
+        if k not in _NON_MODEL_CONFIG_FIELDS
+    )
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 

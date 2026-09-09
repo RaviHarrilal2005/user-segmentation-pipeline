@@ -9,6 +9,7 @@ environment provenance exists for -- and it said nothing.
 import subprocess
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -60,3 +61,30 @@ def test_a_built_wheel_contains_a_real_sha(tmp_path):
         stamped = archive.read("user_segmentation/_build_info.py").decode()
     assert "GIT_SHA" in stamped
     assert "unknown" not in stamped, "the wheel was built without a resolvable sha"
+
+
+def test_the_approval_record_does_not_perturb_the_config_digest():
+    """An approver is provenance, not a knob.
+
+    `business_outcome_approval` lives on SegmentationConfig and so was swept into
+    `asdict`, making two identical models hash differently because different people
+    signed them off. The digest exists to tell runs apart by what could change a
+    result, so that made it useless for exactly that.
+    """
+    from datetime import date
+
+    from user_segmentation.config import BusinessOutcomeApproval, SegmentationConfig
+
+    base = SegmentationConfig(as_of_date=date(2026, 2, 1))
+    approved = replace(
+        base,
+        business_outcome_approval=BusinessOutcomeApproval(
+            "offline-abc123", "conversion_30d", "a.reviewer",
+            date(2026, 2, 2), "s3://evidence/abc123",
+        ),
+    )
+    assert provenance.config_digest(base) == provenance.config_digest(approved)
+    # a knob that CAN change the result must still move it
+    assert provenance.config_digest(base) != provenance.config_digest(
+        replace(base, kmeans_n_init=3)
+    )
