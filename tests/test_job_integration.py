@@ -1,6 +1,6 @@
 """Whole-job integration: Delta events in, governed serving table out."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -14,12 +14,13 @@ from user_segmentation.databricks.job import (
     JobPaths,
     _window_changed,
     backfill_as_of_dates,
+    build_snapshot,
     business_approval_error,
     run_job,
     run_with_correction_horizon,
 )
 from user_segmentation.databricks.publish_delta import TablePaths, read_current
-from user_segmentation.databricks.schema import feature_snapshot_id
+from user_segmentation.databricks.schema import BRONZE_EVENT_SCHEMA, feature_snapshot_id
 
 
 def _events(seed: int = 21) -> pd.DataFrame:
@@ -189,3 +190,35 @@ def test_rejected_correction_does_not_block_the_scheduled_date(monkeypatch, spar
     assert run_with_correction_horizon(spark, paths, _config(as_of_date=scheduled)) == 0
     assert calls == [correction, scheduled]
     assert "CORRECTION_REJECTED as_of_date=2026-02-03 status=2" in capsys.readouterr().out
+
+
+def test_the_snapshot_reads_back_what_it_persisted_rather_than_replaying_the_source(
+    spark, tmp_path
+):
+    """The returned frame must be the written snapshot, not the plan that built it.
+
+    Returning the lazy plan meant the population count and the toPandas() feeding the
+    model each replayed bot filtering, session aggregation and the joins over the full
+    event window. Rewriting the source after the snapshot is written is the sharpest
+    way to tell the two apart: a replay would pick up the new events, a read-back
+    cannot.
+    """
+    paths = _paths(spark, tmp_path)
+    config = _config(as_of_date=date(2026, 2, 1))
+    snapshot = build_snapshot(spark, paths, config)
+    original = snapshot.features.count()
+    assert original > 0
+
+    # Replace the source with a single unrelated event dated inside the same window.
+    spark.createDataFrame(
+        [("late-1", "brand-new-user", "s-late", "click",
+          datetime(2026, 1, 20, tzinfo=timezone.utc), None, None, None, None)],
+        schema=BRONZE_EVENT_SCHEMA,
+    ).write.format("delta").mode("overwrite").option(
+        "overwriteSchema", "true"
+    ).save(paths.events)
+
+    assert snapshot.features.count() == original, "the snapshot replayed the source"
+    assert "brand-new-user" not in {
+        row["user_id"] for row in snapshot.features.select("user_id").collect()
+    }

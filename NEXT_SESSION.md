@@ -85,7 +85,8 @@ on Python 3.13.
      now handled elsewhere and commented as such in `resources/segmentation_job.yml`: the UTC
      session timezone that Spark/pandas parity depends on is set in `job.main()`, and driver
      sizing is no longer expressible at all.
-   - **A subsequent successful run took 17m19s**, exceeding the 15-minute operational budget.
+   - **Successful runs take 17-19 minutes**, exceeding the 15-minute operational budget; the
+     measured breakdown is under unresolved issues.
      `job.py` now emits snapshot-ready, model-input-ready, model-evaluated, and published elapsed
      timings so the next run can identify whether Spark preparation or candidate fitting is the
      bottleneck before tuning defaults or changing compute.
@@ -111,8 +112,13 @@ on Python 3.13.
      moving GMM, because KMeans depends far more on restarts. Stability is the algorithm-neutral
      tiebreak between the two finalists, so the saving biased that tiebreak toward GMM by
      construction -- the same defect class that ranking candidates on silhouette used to cause,
-     reversed. It bought 2.3s versus 0.2s on the worst candidate, roughly twenty seconds across
-     the grid of a seventeen-minute run. `n_init` is now a required argument of `_fit`, supplied
+     reversed. **Correction:** that saving was first described here as roughly twenty seconds,
+     measured on a laptop. It does not transfer. On the serverless driver the grid's stability
+     phase is 889.6s, and the reduced budget cuts grid stability by 80% locally (42.2s to 8.2s),
+     so on the driver it was worth something closer to twelve minutes. The bias argument is
+     unaffected and the fix stands -- a selection metric is not the place to buy runtime -- but
+     the trade being refused was a large one, not a trivial one, and the honest levers below are
+     weaker than the one removed. `n_init` is now a required argument of `_fit`, supplied
      from `kmeans_n_init`/`gmm_n_init` for both the production fit and the resamples, with a test
      asserting they cannot diverge. Tune cost with `bootstrap_runs`, which pays in precision and
      shows up in the reported interval. On this dataset the selected model did not change --
@@ -186,9 +192,40 @@ on Python 3.13.
    classification without being detected. Add reliable arrival semantics or make bot filtering
    window-local before claiming otherwise.
 5. **End-to-end runtime is outside the operating budget.** The instrumented run measured
-   17m19s against the 15-minute completion budget the job description claims. The budget is an
-   operational commitment ahead of the BI refresh, so either the runtime comes down or the claim
-   in `resources/segmentation_job.yml` stops being made.
+   the 15-minute completion budget the job description claims. Measured on the driver, with
+   phase timing now emitted by the job (`MODEL_EVALUATED ... fit_s= silhouette_s= stability_s=`):
+
+   | phase | driver | same grid, 10-core laptop |
+   |---|---|---|
+   | Spark snapshot build | 21.1s | -- |
+   | count + `toPandas` | 1.7s | -- |
+   | candidate `fit` | 93.6s | 4.6s |
+   | `silhouette` | 62.6s | 20.4s |
+   | **`stability`** | **889.6s** | 37.4s |
+   | publication | 19.2s | -- |
+   | serverless overhead | ~76s | -- |
+   | **total run** | **1164.8s (19m25s)** | ~62s of modelling |
+
+   This is not a pipeline efficiency problem. Spark and publication together are 40s; stability
+   resampling alone is 76% of the run. Nor is it thread starvation -- locally the stability phase
+   is the same at one thread as at ten. The driver simply runs many small fits about twenty times
+   slower than a laptop, while the vectorised silhouette is only about three times slower.
+
+   Four honest options, none of them free, in order of preference:
+   - **Bigger driver / paid compute.** Costs nothing statistically; the grid is 62s on a laptop.
+     Free Edition serverless is the actual constraint.
+   - **Lower `bootstrap_runs`.** Measured locally over the whole grid: 12 runs 42.2s (66 pairs),
+     10 runs 89%, 8 runs 76%, 6 runs 57%. The k=10 KMeans estimate moves 0.9425 -> 0.9250 at 8
+     runs and 0.9057 at 6, and the reported spread barely moves. Pro-rated to the driver, 8 runs
+     saves about 3.5 minutes and 6 runs about 6.5 minutes -- 6 runs would meet the budget. It
+     costs precision, visibly, in a number that is already reported.
+   - **Lower `kmeans_n_init`/`gmm_n_init` for BOTH the production fit and the resamples.** Large
+     saving and still honestly measured, because the shipped model and its stability estimate
+     move together. It does ship a genuinely worse-fitted model.
+   - **Narrow `k_values`.** Cheapest to reason about, and gives up candidates.
+
+   What must NOT happen again is lowering the resample budget alone, which buys the time by
+   biasing the algorithm tiebreak rather than by giving anything up.
 6. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a
    shared Spark session, which exercises this code's behaviour rather than Delta's under
    genuinely independent drivers. `max_concurrent_runs: 1` in the job definition is what
@@ -215,8 +252,8 @@ The MCP server intentionally exposes only version/profile status, job discovery,
 
 ## Suggested first resumed work
 
-1. Run the deployed timing-instrumented build and bring the 17m19s end-to-end runtime inside the
-   15-minute operating budget before unpausing the schedule.
+1. Decide how to close the runtime gap; see the measured breakdown under unresolved issues. This
+   needs a decision about statistical cost or compute, not a code fix.
 2. Define and measure the business outcome required for an approval record, then configure the
    five approval parameters before campaign publication.
 3. Resolve net-vs-gross revenue semantics with the product owner.

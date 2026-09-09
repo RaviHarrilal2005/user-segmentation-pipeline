@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import combinations
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -90,6 +91,11 @@ class SegmentationRun:
     production_eligible: bool
     rejection_reason: str | None
     segment_mapping_version: str = SEGMENT_MAPPING_VERSION
+    # Where candidate evaluation spent its time, so the next person profiling a slow
+    # run reads a measurement from the driver that ran it rather than extrapolating
+    # from a laptop. Model selection was 945s of a 1061s Databricks run while the
+    # same grid takes about 62s locally, so the split matters and the machine does.
+    phase_seconds: dict[str, float] = field(default_factory=dict)
 
 
 def _preprocessor() -> Pipeline:
@@ -229,18 +235,28 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
 
     scores: list[CandidateScore] = []
     fits: dict[tuple[str, int], object] = {}
+    phase_seconds: dict[str, float] = {"fit": 0.0, "stability": 0.0, "silhouette": 0.0}
     for algorithm in config.algorithms:
         for k in config.k_values:
+            mark = perf_counter()
             model = _fit(algorithm, k, config.random_state, Z, n_init_for(algorithm, config))
             labels = getattr(model, "labels_", None)
             labels = np.asarray(labels) if labels is not None else _predict(model, Z)
+            phase_seconds["fit"] += perf_counter() - mark
             shares = np.bincount(labels, minlength=k) / len(labels)
+
+            mark = perf_counter()
             stability = _stability_ari(
                 Z, algorithm, k, config.random_state + k, config.bootstrap_runs,
                 n_init_for(algorithm, config),
             )
+            phase_seconds["stability"] += perf_counter() - mark
             ari = stability.mean
+
+            mark = perf_counter()
             sil = float(silhouette_score(Z, labels, sample_size=sample, random_state=config.random_state))
+            phase_seconds["silhouette"] += perf_counter() - mark
+
             baseline = _spend_quantile_baseline(clean["total_spend_usd"], k)
             baseline_ari = float(adjusted_rand_score(labels, baseline))
 
@@ -294,7 +310,8 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
             candidate_frame.sort_values("silhouette", ascending=False).iloc[0].gate_failures
         )
         return SegmentationRun(Pipeline([("preprocess", prep)]), candidate_frame,
-                               pd.DataFrame(), False, reason)
+                               pd.DataFrame(), False, reason,
+                               phase_seconds=phase_seconds)
 
     chosen = allowed.iloc[0]
     model = fits[(chosen.algorithm, int(chosen.k))]
@@ -307,6 +324,7 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
             Pipeline([("preprocess", prep), ("cluster", model)]), candidate_frame,
             pd.DataFrame(), False,
             "Every cluster lands in one spend/recency cell: the split carries no business meaning.",
+            phase_seconds=phase_seconds,
         )
     assignments["segment_label"] = segment_label
     # An explicit tail flag, carried alongside the cluster rather than inside it.
@@ -323,4 +341,5 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
     assignments["segment_mapping_version"] = SEGMENT_MAPPING_VERSION
     assignments["as_of_date"] = config.as_of_date.isoformat()
     return SegmentationRun(Pipeline([("preprocess", prep), ("cluster", model)]),
-                           candidate_frame, assignments, True, None)
+                           candidate_frame, assignments, True, None,
+                           phase_seconds=phase_seconds)

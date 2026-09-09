@@ -5,7 +5,13 @@ resources:
       description: >-
         Point-in-time feature snapshot in Spark, single-node sklearn clustering,
         governed publication onto Delta. The 15-minute figure is an operational
-        completion budget ahead of the BI refresh, not a throughput claim.
+        completion budget ahead of the BI refresh, not a throughput claim. It is
+        currently NOT met on this workspace: a measured run took 17m41s, of which
+        the Spark pipeline was 20s and publication 15s. The remaining 945s was
+        single-node candidate evaluation on the serverless driver, which the same
+        grid completes in about 62s on a ten-core laptop. The budget is a driver
+        sizing question, not a pipeline efficiency one; do not unpause the schedule
+        while it is still missed.
 
       schedule:
         # 02:15 UTC, after the events table's nightly compaction settles.

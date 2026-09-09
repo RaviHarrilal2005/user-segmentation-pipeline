@@ -97,7 +97,26 @@ def build_snapshot(
         .partitionBy("feature_snapshot_id"),
         paths.feature_snapshots,
     )
-    return Snapshot(snapshot_id, version, features, audit)
+    # Read the snapshot back instead of returning the lazy plan that built it.
+    # `features` is a multi-shuffle pipeline over the whole event window, so
+    # returning it unmaterialised made every later action replay bot filtering,
+    # session aggregation and the joins from the source table: the population count
+    # and the toPandas() that feeds the model were two more full recomputations on
+    # top of the write. The snapshot was just persisted and is one row per user, so
+    # reading it back is both far cheaper and stricter -- the model now sees exactly
+    # the bytes that were written, rather than a replay that could differ from them.
+    # This is what `.cache()` used to buy before serverless rejected it, except that
+    # it survives across actions and is durable.
+    persisted = (
+        delta_io.read(spark, paths.feature_snapshots)
+        .where(F.col("feature_snapshot_id") == F.lit(snapshot_id))
+        .drop("feature_snapshot_id")
+    )
+    return Snapshot(snapshot_id, version, persisted, audit)
+
+
+def perfnow(started: float) -> str:
+    return f"{perf_counter() - started:.1f}"
 
 
 def business_approval_error(config: SegmentationConfig) -> str | None:
@@ -140,7 +159,11 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
         f"elapsed_s={perf_counter() - started:.1f}"
     )
     result = train_and_select(pdf, config)
-    print(f"MODEL_EVALUATED feature_snapshot_id={snapshot_id} elapsed_s={perf_counter() - started:.1f}")
+    phases = " ".join(f"{name}_s={value:.1f}" for name, value in sorted(result.phase_seconds.items()))
+    print(
+        f"MODEL_EVALUATED feature_snapshot_id={snapshot_id} "
+        f"elapsed_s={perfnow(started)} {phases}"
+    )
 
     if not result.production_eligible:
         print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
