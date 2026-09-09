@@ -106,11 +106,14 @@ on Python 3.13.
    driven with explicit `--python-params`; the scheduled parameterisation
    (`{{job.trigger.time.iso_date}}`) has never fired. The compute is Free-Edition-shaped
    serverless, so cluster sizing behaviour on a paid workspace is also unobserved.
-5. **`code_version` is `unknown` on every deployed run.** `provenance.code_version` shells out to
-   `git rev-parse` against the installed package directory, and the wheel on Databricks carries no
-   git repository. Provenance therefore records the build as `unknown` in exactly the environment
-   the audit trail exists for. Stamp the sha into the wheel at build time and read it from package
-   metadata, falling back to git.
+5. **`code_version` is stamped into the wheel, but only `dev` has proved it.** `_build/backend.py`
+   is an in-tree PEP 517 wrapper around setuptools that writes the build's git sha (with a
+   `-dirty` suffix for an unclean tree) into a generated `user_segmentation/_build_info.py`.
+   `code_version` prefers live git and falls back to that stamp, so a checkout reports its real
+   state and a wheel reports the build it came from; the earlier `code_version=unknown` in the
+   manifest is gone. The generated module is a build artifact and is gitignored. Any packaging
+   change that bypasses the PEP 517 backend -- vendoring the source into a notebook, say -- takes
+   the stamp with it and silently restores `unknown`.
 6. **Correction-horizon cost and availability policy.** `backfill_as_of_dates` now compares each
    candidate date's raw event-window multiset at the current Delta version with the version recorded
    by its latest complete manifest row, and skips byte-identical windows. If Delta retention has

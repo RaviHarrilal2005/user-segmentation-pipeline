@@ -7,3 +7,5 @@ __pycache__/
 .databricks/
 dist/
 build/
+src/user_segmentation/_build_info.py
+_build/__pycache__/

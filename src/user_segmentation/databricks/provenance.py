@@ -17,8 +17,8 @@ from .features_spark import BOT_POLICY_VERSION
 from .schema import EVENT_SCHEMA_VERSION, FEATURE_VERSION
 
 
-def code_version() -> str:
-    """Best-effort build identity. Never raises; an unknown build is still recorded."""
+def _git_code_version() -> str:
+    """The live sha of the checkout this module sits in, or "" if there is no repo."""
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -35,7 +35,29 @@ def code_version() -> str:
             return result.stdout.strip() + suffix
     except (OSError, subprocess.SubprocessError):
         pass
-    return "unknown"
+    return ""
+
+
+def _stamped_code_version() -> str:
+    """The sha recorded when this package was built into a wheel, or "" if unbuilt."""
+    try:
+        from .._build_info import GIT_SHA
+    except ImportError:
+        return ""
+    return GIT_SHA if GIT_SHA != "unknown" else ""
+
+
+def code_version() -> str:
+    """Best-effort build identity. Never raises; an unknown build is still recorded.
+
+    Live git first, then the build-time stamp.  That order matters in both directions:
+    from a checkout git is authoritative and reports `-dirty`, and a stale stamp left
+    behind by an earlier local build cannot mask the tree you are actually running;
+    from an installed wheel there is no repository, so the stamp is all there is.  A
+    Databricks run used to reach this function with neither and record "unknown",
+    which reads like provenance while carrying none.
+    """
+    return _git_code_version() or _stamped_code_version() or "unknown"
 
 
 def config_digest(config: SegmentationConfig) -> str:

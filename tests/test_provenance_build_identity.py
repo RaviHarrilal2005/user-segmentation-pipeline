@@ -1,0 +1,62 @@
+"""A wheel must carry its own build identity.
+
+`code_version` shelled out to git, which works from a checkout and returns nothing
+from an installed wheel.  The first real Databricks run published
+`code_version=unknown`, so the manifest carried a provenance field in exactly the
+environment provenance exists for -- and it said nothing.
+"""
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from user_segmentation.databricks import provenance
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_git_is_preferred_so_a_stale_stamp_cannot_mask_the_working_tree(monkeypatch):
+    monkeypatch.setattr(provenance, "_git_code_version", lambda: "abc1234-dirty")
+    monkeypatch.setattr(provenance, "_stamped_code_version", lambda: "0000000")
+    assert provenance.code_version() == "abc1234-dirty"
+
+
+def test_the_build_stamp_is_used_when_there_is_no_repository(monkeypatch):
+    """The wheel-on-Databricks case: no git, so the stamp is the only identity."""
+    monkeypatch.setattr(provenance, "_git_code_version", lambda: "")
+    monkeypatch.setattr(provenance, "_stamped_code_version", lambda: "deadbee")
+    assert provenance.code_version() == "deadbee"
+
+
+def test_unknown_is_still_recorded_rather_than_raising(monkeypatch):
+    monkeypatch.setattr(provenance, "_git_code_version", lambda: "")
+    monkeypatch.setattr(provenance, "_stamped_code_version", lambda: "")
+    assert provenance.code_version() == "unknown"
+
+
+def test_a_missing_build_stamp_is_not_an_error(monkeypatch):
+    """`_build_info` is a build artifact; running from a checkout it does not exist."""
+    monkeypatch.setitem(sys.modules, "user_segmentation._build_info", None)
+    assert provenance._stamped_code_version() == ""
+
+
+@pytest.mark.slow
+def test_a_built_wheel_contains_a_real_sha(tmp_path):
+    """The end-to-end guarantee: build the wheel, read the sha back out of it.
+
+    Mocking the two halves apart cannot catch the failure that actually happened --
+    a wheel that simply has no identity in it -- so this builds one for real.
+    """
+    build = subprocess.run(
+        [sys.executable, "-m", "build", "--wheel", "--outdir", str(tmp_path)],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert build.returncode == 0, build.stderr[-3000:]
+    wheel = next(tmp_path.glob("*.whl"))
+    with zipfile.ZipFile(wheel) as archive:
+        stamped = archive.read("user_segmentation/_build_info.py").decode()
+    assert "GIT_SHA" in stamped
+    assert "unknown" not in stamped, "the wheel was built without a resolvable sha"

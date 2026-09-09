@@ -25,10 +25,15 @@ dev = ["pytest>=8.0", "ruff>=0.5", "pyyaml>=6.0"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning:pyspark.*"]
+markers = ["slow: builds a real wheel; deselect with -m 'not slow'"]
 
 [tool.ruff]
 line-length = 100
 
 [build-system]
 requires = ["setuptools>=69"]
-build-backend = "setuptools.build_meta"
+# In-tree wrapper around setuptools that writes the build's git sha into the package,
+# so a wheel running on Databricks can report a real `code_version` instead of
+# "unknown". See `_build/backend.py`.
+build-backend = "backend"
+backend-path = ["_build"]
