@@ -122,6 +122,19 @@ def validate_business_outcome(
     dates = pd.to_datetime(frame[criteria.outcome_date_column]).dt.date
     if not (dates > as_of_date).all():
         raise ValueError("Outcome dates must be strictly after as_of_date to avoid leakage")
+    # The other end of the same window. `as_of_date` stops the evidence reaching back
+    # into what the model already saw; this stops the sign-off reaching forward past
+    # what had actually happened when it was given. `approved_at` was required to exist
+    # and then written straight into the manifest unexamined, so a record could claim a
+    # human approved outcomes that had not been observed yet -- which reads like
+    # provenance and is not. This bites measured outcomes exactly as it does generated
+    # ones, so it is checked here rather than anywhere synthetic-specific.
+    latest_outcome = max(dates)
+    if approved_at < latest_outcome:
+        raise ValueError(
+            f"approved_at {approved_at} precedes the last outcome date {latest_outcome}: "
+            "an approval cannot predate the evidence it signs off"
+        )
     y = frame[criteria.outcome_column].astype(int).to_numpy()
     if set(np.unique(y)) - {0, 1} or len(np.unique(y)) < 2:
         raise ValueError("outcome_value must be binary and contain both classes")

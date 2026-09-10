@@ -1,5 +1,6 @@
 """Reproducible demo-only future outcomes for validating the approval workflow."""
 
+import hashlib
 from datetime import date, timedelta
 
 import numpy as np
@@ -22,14 +23,38 @@ def synthetic_future_outcomes(
     """
     if not {"user_id", "segment_label"}.issubset(assignments):
         raise ValueError("assignments must contain user_id and segment_label")
-    rng = np.random.default_rng(seed)
-    ordered = assignments.groupby("segment_label").ngroup()
+    user_ids = assignments["user_id"].astype(str).to_numpy()
+    # `ngroup` numbers by sorted label, so the probability a user gets is already
+    # independent of where its row sits. Everything below is taken positionally and
+    # converted to numpy together, so the frame's index cannot misalign the columns.
+    ordered = assignments.groupby("segment_label").ngroup().to_numpy()
     probability = 0.15 + 0.60 * ordered / max(int(ordered.max()), 1)
     return pd.DataFrame({
-        "user_id": assignments["user_id"].astype(str),
-        "outcome_value": rng.binomial(1, probability),
+        "user_id": user_ids,
+        "outcome_value": (_draw_per_user(user_ids, seed) < probability).astype(int),
         "outcome_date": (as_of_date + timedelta(days=30)).isoformat(),
     })
+
+
+def _draw_per_user(user_ids: np.ndarray, seed: int) -> np.ndarray:
+    """A uniform draw in [0, 1) per user, fixed by identity rather than by position.
+
+    This was `rng.binomial(1, probability)`, which consumes its stream positionally:
+    the same seed over the same users in a different row order paired each draw with a
+    different user, so a quarter of them changed outcome. The assignments frame reaches
+    here from `toPandas()`, and Spark does not guarantee row order, so the docstring's
+    "reproducible" held only for a frame that happened never to move — and the test did
+    not catch it because it called this twice on the *same* frame, which proves the
+    function is pure and nothing about ordering.
+
+    `hashlib` rather than the builtin `hash()`, which is salted per interpreter run and
+    would make this reproducible only within a single process.
+    """
+    draws = np.empty(len(user_ids), dtype=np.float64)
+    for i, user_id in enumerate(user_ids):
+        digest = hashlib.blake2b(f"{seed}|{user_id}".encode(), digest_size=8).digest()
+        draws[i] = int.from_bytes(digest, "big") / 2**64
+    return draws
 
 
 def validate_synthetic_demo(

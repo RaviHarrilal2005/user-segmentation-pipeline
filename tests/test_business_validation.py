@@ -144,3 +144,32 @@ def test_noise_segments_are_not_approved():
         date(2026, 2, 1), approved_at=date(2026, 3, 15),
     )
     assert not result.approved and result.approval is None
+
+
+def test_an_approval_cannot_predate_the_evidence_it_signs_off():
+    """`as_of_date` guards one end of the window; nothing guarded the other.
+
+    `approved_at` was required to be present and then written straight into
+    `segment_run_manifest`, never compared to the outcomes. A record could therefore
+    claim a human signed off on behaviour that had not happened yet — which reads like
+    provenance while carrying none, the same failure mode as a `code_version` of
+    "unknown". This is not synthetic-specific: it bites measured outcomes identically.
+    """
+    assignments, features, outcomes = _frames()
+    # After as_of_date, so it clears the leakage check, but before the outcomes land.
+    with pytest.raises(ValueError, match="precedes the last outcome date"):
+        validate_business_outcome(
+            assignments, features, outcomes, date(2026, 2, 1),
+            approved_at=date(2026, 2, 15), evidence_uri="https://example.test/report",
+        )
+
+
+def test_an_approval_on_the_day_the_last_outcome_lands_is_allowed():
+    """The bound is `>=`, not `>`: evidence complete on the day it is signed off is
+    coherent, and requiring a day's gap would be arbitrary."""
+    assignments, features, outcomes = _frames()
+    result = validate_business_outcome(
+        assignments, features, outcomes, date(2026, 2, 1),
+        approved_at=date(2026, 3, 1), evidence_uri="https://example.test/report",
+    )
+    assert result.approved, result.reason

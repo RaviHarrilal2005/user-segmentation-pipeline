@@ -10,7 +10,7 @@ modelling population on a single node.
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 95 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 100 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
@@ -209,6 +209,18 @@ structure the spend-quantile rule cannot reproduce.
    path's *result state* had never been looked at, only its log output. Treat any assertion in
    this file about what the deployed job does, as opposed to what the code says, as unverified
    until a run demonstrates it.
+9. **The approval record is five free-text fields and nothing re-derives them.** `job.py` accepts
+   `--business-validation-id` and its four companions as strings, checks only that they are
+   non-empty, and writes them into `segment_run_manifest`. Nothing verifies the id was actually
+   minted by `validate_business_outcome`, so the `synthetic-` prefix that distinguishes a demo
+   sign-off from a measured one holds by convention, not by construction. The sharp edge is that
+   a `synthetic-` id pasted into the job's *static* parameters would let a scheduled run publish,
+   which is precisely the reasoning that keeps the schedule paused (pickup item 3). Related: the
+   digest is built from `as_of_date|spread|lift|n` only, so a validation_id binds the validation
+   *result* and not the evidence file that produced it — an id and an `evidence_uri` can come
+   from different datasets without anything noticing. A default-off `--allow-synthetic-approval`
+   checked at the `business_approval_error` precondition would make dev-only structural. Not
+   done here: it changes the gate's contract, which is a decision for whoever owns the gate.
 
 ## Runtime: measured, not estimated
 
@@ -251,6 +263,10 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 1. **Get a real approval record.** Define and measure the business outcome, run
    `validate_business_outcome` against it, and pass the resulting five parameters. Until then the
    job can only publish probes, and probes should be withdrawn.
+   `validate_synthetic_demo` does **not** shorten this. Its outcomes are a function of
+   `segment_label` and nothing else, so the AUC lift it reports measures only that the generator
+   used the labels — it approves by construction. It is worth exactly one thing: unblocking the
+   registry path in item 4, which needs *an* approval record rather than a meaningful one.
 2. **Resolve net-vs-gross revenue semantics** with the product owner (open issue 2).
 3. **Leave the schedule PAUSED until item 1 is solved.** The substitution it depends on is now
    verified — a run triggered with no `python_params` resolved `as_of_date=2026-09-10` from
@@ -283,7 +299,10 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 
 - `src/user_segmentation/features.py` — the feature-snapshot contract.
 - `src/user_segmentation/modeling.py` — evaluation, gates, labels, and the statistical choices.
-- `src/user_segmentation/business_validation.py` — the outcome gate and its criteria.
+- `src/user_segmentation/business_validation.py` — the outcome gate and its criteria, including
+  both ends of the evidence window: outcomes after `as_of_date`, approval not before them.
+- `src/user_segmentation/synthetic_outcomes.py` — demo-only generated outcomes. Draws are keyed
+  on `user_id`, not row position, because the assignments frame arrives from `toPandas()`.
 - `src/user_segmentation/publish.py` — local single-writer publication reference.
 - `src/user_segmentation/databricks/delta_io.py` — the one place deciding whether a Delta
   reference is a Unity Catalog name or a path.
