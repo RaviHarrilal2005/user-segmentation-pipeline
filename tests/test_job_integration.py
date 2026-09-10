@@ -1,5 +1,6 @@
 """Whole-job integration: Delta events in, governed serving table out."""
 
+import sys
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 pytest.importorskip("pyspark")
 
 from user_segmentation.config import BusinessOutcomeApproval, SegmentationConfig
+from user_segmentation.databricks import job as job_module
 from user_segmentation.databricks.delta_io import latest_version
 from user_segmentation.databricks.job import (
     JobPaths,
@@ -222,3 +224,61 @@ def test_the_snapshot_reads_back_what_it_persisted_rather_than_replaying_the_sou
     assert "brand-new-user" not in {
         row["user_id"] for row in snapshot.features.select("user_id").collect()
     }
+
+
+def test_a_rejected_run_fails_the_task_rather_than_returning_a_status(
+    monkeypatch, spark, tmp_path, capsys
+):
+    """A non-zero return is not a failure on Databricks serverless.
+
+    `python_wheel_task` invokes the entry point in-process -- inside an IPython shell,
+    per the driver log -- so the int `main` returned was discarded and the run reported
+    `result_state: SUCCESS`. A rejected segmentation therefore paged nobody, because
+    `email_notifications.on_failure` only fires on a failed task, while the serving
+    tables kept the previous cohort. Observed on run 365529016747659: the log ends in
+    `REJECTED as_of_date=2026-09-10` and the run succeeded. Raising SystemExit fails
+    the task under that harness and leaves the console-script exit code unchanged;
+    run 836995058935932 reported FAILED with `SystemExit: 2` after the change.
+    """
+    paths = _paths(spark, tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "segmentation-job",
+        "--events", paths.events,
+        "--feature-snapshots", paths.feature_snapshots,
+        "--history", paths.tables.history,
+        "--manifest", paths.tables.manifest,
+        "--current", paths.tables.current,
+        "--as-of-date", "2026-02-01",
+    ])
+    with pytest.raises(SystemExit) as raised:
+        job_module.main()
+    assert raised.value.code == 2
+    assert "Campaign publication requires business-outcome approval" in capsys.readouterr().out
+
+
+def test_configuring_a_registered_model_without_an_experiment_is_refused(
+    monkeypatch, spark, tmp_path, capsys
+):
+    """Naming a registry target with nowhere to log it is a configuration error.
+
+    argparse exits 2 for a usage error, which is the same code a rejected segmentation
+    uses -- both mean "this run must not serve", and both now fail the task. That
+    collision is why the exit code alone proves nothing here: this fixture carries no
+    business approval either, so it would exit 2 further down even with the validation
+    removed. The assertion has to be on the usage message argparse writes to stderr.
+    """
+    paths = _paths(spark, tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "segmentation-job",
+        "--events", paths.events,
+        "--feature-snapshots", paths.feature_snapshots,
+        "--history", paths.tables.history,
+        "--manifest", paths.tables.manifest,
+        "--current", paths.tables.current,
+        "--as-of-date", "2026-02-01",
+        "--mlflow-registered-model", "workspace.segmentation_dev.champion",
+    ])
+    with pytest.raises(SystemExit) as raised:
+        job_module.main()
+    assert raised.value.code == 2
+    assert "--mlflow-registered-model requires --mlflow-experiment" in capsys.readouterr().err

@@ -63,6 +63,15 @@ class SegmentationConfig:
     # Statistical gates alone do not authorize campaign use. This record is required
     # by the Databricks job before it publishes serving tables.
     business_outcome_approval: BusinessOutcomeApproval | None = None
+    # Where to log this run. Tracking is off unless an experiment is named, so local
+    # runs and tests need no MLflow install. Registration additionally requires the
+    # approval record above: a model that clears the statistical gates is still not
+    # authorized for campaign use, so the registry never sees an unapproved champion.
+    # Both live here for the same reason the approval record does -- they are run
+    # controls the operator sets per target -- and both are excluded from
+    # `config_digest` for the same reason: they cannot change a result.
+    mlflow_experiment: str | None = None
+    mlflow_registered_model: str | None = None
     algorithms: tuple[str, ...] = ("kmeans", "gmm")
     feature_columns: tuple[str, ...] = field(
         default=(

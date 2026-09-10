@@ -88,3 +88,24 @@ def test_the_approval_record_does_not_perturb_the_config_digest():
     assert provenance.config_digest(base) != provenance.config_digest(
         replace(base, kmeans_n_init=3)
     )
+
+
+def test_tracking_configuration_does_not_perturb_the_config_digest():
+    """Where a run is logged is not part of what it computed.
+
+    `mlflow_experiment` and `mlflow_registered_model` live on SegmentationConfig for
+    the same reason the approval record does -- an operator sets them per target -- and
+    so they land in `asdict` the same way. Two identical models logged to different
+    experiments are the same model, so the digest must not tell them apart.
+    """
+    from datetime import date
+
+    from user_segmentation.config import SegmentationConfig
+
+    base = SegmentationConfig(as_of_date=date(2026, 2, 1))
+    tracked = replace(
+        base,
+        mlflow_experiment="/Shared/segmentation",
+        mlflow_registered_model="workspace.segmentation_dev.champion",
+    )
+    assert provenance.config_digest(base) == provenance.config_digest(tracked)

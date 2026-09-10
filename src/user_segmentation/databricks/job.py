@@ -18,6 +18,7 @@ from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
+from .. import tracking
 from ..config import BusinessOutcomeApproval, SegmentationConfig
 from ..modeling import train_and_select
 from . import delta_io
@@ -165,29 +166,38 @@ def run_job(spark: SparkSession, paths: JobPaths, config: SegmentationConfig) ->
         f"elapsed_s={perfnow(started)} {phases}"
     )
 
-    if not result.production_eligible:
-        print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
-        print(f"  {result.rejection_reason}")
-        return 2
+    # The tracked run spans the publication decision rather than wrapping either
+    # branch, so a rejected candidate is recorded with its reason and a published one
+    # can carry identifiers that do not exist at the same moment: the MLflow artifact
+    # location is needed *before* the manifest row that cites it is written, and the
+    # Delta run id only exists *after*. Tracking is a no-op unless configured.
+    with tracking.track_run(config, result) as tracked:
+        if not result.production_eligible:
+            print(f"REJECTED feature_snapshot_id={snapshot_id} feature_version={FEATURE_VERSION}")
+            print(f"  {result.rejection_reason}")
+            return 2
 
-    provenance = RunProvenance.build(
-        config,
-        source_table=paths.events,
-        source_delta_version=snapshot.source_version,
-        events_excluded=audit.events_excluded,
-        users_excluded=audit.users_excluded,
-    )
-    run_id = publish_run(
-        spark, spark.createDataFrame(result.assignments), paths.tables,
-        str(uuid4()), snapshot_id, provenance,
-    )
-    print(
-        f"PUBLISHED run_id={run_id} feature_snapshot_id={snapshot_id} "
-        f"code_version={provenance.code_version} "
-        f"bot_filter={provenance.bot_filter_version} "
-        f"excluded_events={audit.events_excluded} excluded_users={audit.users_excluded} "
-        f"elapsed_s={perf_counter() - started:.1f}"
-    )
+        provenance = RunProvenance.build(
+            config,
+            source_table=paths.events,
+            source_delta_version=snapshot.source_version,
+            events_excluded=audit.events_excluded,
+            users_excluded=audit.users_excluded,
+            artifact_uri=tracked.artifact_uri,
+        )
+        run_id = publish_run(
+            spark, spark.createDataFrame(result.assignments), paths.tables,
+            str(uuid4()), snapshot_id, provenance,
+        )
+        tracked.tag("segment_run_id", run_id)
+        print(
+            f"PUBLISHED run_id={run_id} feature_snapshot_id={snapshot_id} "
+            f"code_version={provenance.code_version} "
+            f"bot_filter={provenance.bot_filter_version} "
+            f"artifact_uri={provenance.artifact_uri or '-'} "
+            f"excluded_events={audit.events_excluded} excluded_users={audit.users_excluded} "
+            f"elapsed_s={perf_counter() - started:.1f}"
+        )
     return 0
 
 
@@ -339,6 +349,14 @@ def main() -> int:
     parser.add_argument("--business-approved-by")
     parser.add_argument("--business-approved-at", type=date.fromisoformat)
     parser.add_argument("--business-evidence-uri")
+    parser.add_argument(
+        "--mlflow-experiment",
+        help="Workspace experiment path. Omit to run without tracking.",
+    )
+    parser.add_argument(
+        "--mlflow-registered-model",
+        help="Unity Catalog model name. Registration also requires the approval record.",
+    )
     args = parser.parse_args()
 
     spark = SparkSession.builder.getOrCreate()
@@ -366,13 +384,38 @@ def main() -> int:
     approval = (
         BusinessOutcomeApproval(*approval_values) if all(approval_values) else None
     )
+    if args.mlflow_registered_model and not args.mlflow_experiment:
+        parser.error("--mlflow-registered-model requires --mlflow-experiment")
+    if args.mlflow_experiment:
+        # Fail now, not after twelve minutes of candidate evaluation, for the same
+        # reason the approval gate is checked before any Spark work: a run that cannot
+        # do what it was configured to do should say so while it is still cheap.
+        tracking.require_mlflow()
+
     config = SegmentationConfig(
         as_of_date=args.as_of_date,
         lookback_days=args.lookback_days,
         correction_horizon_days=args.correction_horizon_days,
         business_outcome_approval=approval,
+        mlflow_experiment=args.mlflow_experiment,
+        mlflow_registered_model=args.mlflow_registered_model,
     )
-    return run_with_correction_horizon(spark, paths, config)
+    status = run_with_correction_horizon(spark, paths, config)
+    if status:
+        # Raise rather than return. Databricks serverless invokes a `python_wheel_task`
+        # entry point in-process and discards its return value, so a rejected run
+        # reported `result_state: SUCCESS` and `email_notifications.on_failure` never
+        # fired -- the run that "must page someone" paged no one, and the serving
+        # tables silently kept yesterday's cohort. Observed on run 365529016747659:
+        # the log ends in `REJECTED as_of_date=2026-09-10` and the run is SUCCESS.
+        # Every earlier run either published or died on an infrastructure error, so
+        # nothing had ever exercised this path's result state.
+        #
+        # `SystemExit` keeps the console-script contract identical -- setuptools'
+        # wrapper does `sys.exit(main())`, and an escaping SystemExit carries the same
+        # code -- while also failing the task when the entry point is called directly.
+        raise SystemExit(status)
+    return status
 
 
 if __name__ == "__main__":

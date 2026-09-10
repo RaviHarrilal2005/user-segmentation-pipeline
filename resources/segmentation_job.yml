@@ -53,8 +53,18 @@ resources:
               - "{{job.trigger.time.iso_date}}"
               - "--correction-horizon-days"
               - "7"
-          # A transient infrastructure failure is worth retrying; a rejected
-          # segmentation is not, and exits non-zero for a reason.
+              - "--mlflow-experiment"
+              - "${var.mlflow_experiment}"
+              - "--mlflow-registered-model"
+              - "${var.mlflow_registered_model}"
+          # A transient infrastructure failure is worth retrying. A rejected
+          # segmentation is not -- but the two are indistinguishable to the retry
+          # policy, because both now fail the task and Databricks cannot branch on why.
+          # That is a deliberate trade: before this, a rejected run returned a non-zero
+          # status that serverless discarded, so it reported SUCCESS and alerted nobody.
+          # Alerting on a rejection is worth one wasted retry; note the retry is cheap
+          # for a missing approval record, which is checked before any Spark work, and
+          # costs a full run for a statistical-gate rejection, which will reject again.
           max_retries: 1
           min_retry_interval_millis: 300000
           retry_on_timeout: false

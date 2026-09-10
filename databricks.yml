@@ -8,6 +8,30 @@ bundle:
 include:
   - resources/*.yml
 
+# Build the wheel from this checkout on every deploy.
+#
+# Without this block `bundle deploy` uploads whatever bytes already sit in `dist/`,
+# because the job's environment dependency (`../dist/*.whl`) is just a file reference:
+# the CLI resolves the glob and uploads, it does not build. That silently shipped a
+# stale wheel -- the workspace ran one stamped `45e49b1-dirty` while `main` was three
+# commits ahead, and nothing in the deploy output said so. Declaring the artifact makes
+# the deployed wheel a function of the checkout, so the sha `_build/backend.py` stamps
+# into it is the sha that actually runs. `dist/` is gitignored and the version is
+# pinned, so the rebuild overwrites one deterministic filename; a version bump would
+# leave the old wheel behind for the glob to pick up, so clear `dist/` when bumping.
+artifacts:
+  segmentation_wheel:
+    type: whl
+    path: .
+    # Explicit rather than relying on the CLI default, which has changed between
+    # versions (`setup.py bdist_wheel` historically) and would bypass the PEP 517
+    # backend that does the stamping. `pip wheel` rather than `python -m build`: the
+    # repository has a gitignored `build/` directory, which shadows the `build`
+    # distribution as a namespace package, so `import build` appears to succeed with a
+    # `__file__` of None while `python3 -m build` fails. pip is not shadowable that way
+    # and is present wherever the CLI can find a python3 at all.
+    build: python3 -m pip wheel --no-deps --wheel-dir dist .
+
 variables:
   catalog:
     description: Unity Catalog catalog holding the segmentation tables
@@ -20,6 +44,20 @@ variables:
       Address notified on task failure or a rejected segmentation. Deliberately has
       no default: set it per target (or via DATABRICKS_BUNDLE_VAR_alert_email) so no
       personal address is committed to the repository.
+  mlflow_experiment:
+    description: >-
+      Workspace experiment path for run tracking. Defaults to empty, which means no
+      tracking: the job must run on a workspace that has no experiment configured, and
+      an unset default is the honest way to say that rather than guessing a path. Set
+      it per target. A personal `/Users/<address>/...` path belongs in
+      variable-overrides.json for the same reason alert_email does.
+    default: ""
+  mlflow_registered_model:
+    description: >-
+      Unity Catalog model name for the champion. Empty means log the model but never
+      register it. Registration additionally requires the run's business-outcome
+      approval record, so setting this does not by itself put a model in the registry.
+    default: ""
 
 targets:
   dev:
