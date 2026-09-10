@@ -15,7 +15,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
-from .config import BusinessOutcomeApproval
+from .config import VALIDATION_KINDS, BusinessOutcomeApproval
 from .csv_safety import load_outcomes_csv
 
 
@@ -74,15 +74,16 @@ def validate_business_outcome(
     approved_by: str = "offline-validation",
     approved_at: date | None = None,
     evidence_uri: str = "",
-    outcome_source: str = "measured",
+    validation_kind: str = "measured",
 ) -> BusinessValidationResult:
     """Validate post-segmentation outcomes against a spend-tier baseline.
 
-    `outcome_source` is stamped into the minted `validation_id` and therefore into
-    `segment_run_manifest`. Demo outcomes are constructed to separate by segment, so
-    they approve by construction; without the stamp the resulting approval record is
-    indistinguishable in the manifest from one earned on measured behaviour, and the
-    record is the only thing standing between a demo and a served campaign.
+    `validation_kind` says what the outcomes were: `measured` or `synthetic`. Generated
+    outcomes are constructed to separate by segment, so they approve by construction,
+    and without that field the resulting record is indistinguishable in the manifest
+    from one earned on observed behaviour. It reaches `segment_run_manifest` as its own
+    column, and is also stamped into the minted `validation_id` so the id stays
+    self-describing wherever it is quoted on its own.
     """
     if criteria is None:
         criteria = BusinessOutcomeCriteria()
@@ -191,14 +192,16 @@ def validate_business_outcome(
             "; ".join(failures), spread, spread_low, spend_auc, both_auc, lift, lift_low
         )
 
-    if not outcome_source.strip():
-        raise ValueError("outcome_source must name where the outcomes came from")
+    if validation_kind not in VALIDATION_KINDS:
+        raise ValueError(
+            f"validation_kind must be one of {VALIDATION_KINDS}, got {validation_kind!r}"
+        )
     digest = hashlib.sha256(
         f"{as_of_date}|{spread:.6f}|{lift:.6f}|{len(frame)}".encode()
     ).hexdigest()[:16]
     approval = BusinessOutcomeApproval(
-        f"{outcome_source}-{digest}", criteria.outcome_column,
-        approved_by, approved_at, evidence_uri,
+        f"{validation_kind}-{digest}", criteria.outcome_column,
+        approved_by, approved_at, evidence_uri, validation_kind,
     )
     return BusinessValidationResult(
         True, None, spread, spread_low, spend_auc, both_auc, lift, lift_low,

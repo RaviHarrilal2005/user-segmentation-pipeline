@@ -80,7 +80,7 @@ def test_the_approval_record_does_not_perturb_the_config_digest():
         base,
         business_outcome_approval=BusinessOutcomeApproval(
             "offline-abc123", "conversion_30d", "a.reviewer",
-            date(2026, 2, 2), "s3://evidence/abc123",
+            date(2026, 2, 2), "s3://evidence/abc123", "measured",
         ),
     )
     assert provenance.config_digest(base) == provenance.config_digest(approved)

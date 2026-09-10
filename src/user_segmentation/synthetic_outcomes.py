@@ -8,9 +8,10 @@ import pandas as pd
 
 from .business_validation import BusinessValidationResult, validate_business_outcome
 
-# Stamped into the validation_id, and from there into segment_run_manifest, so a demo
-# approval can never be mistaken for one earned on measured behaviour.
-SYNTHETIC_OUTCOME_SOURCE = "synthetic"
+# This module can only ever produce one kind of outcome, so it does not take the kind
+# as an argument -- it declares it. That is the difference between a label a caller
+# remembers to pass and one the code cannot get wrong.
+SYNTHETIC_VALIDATION_KIND = "synthetic"
 
 
 def synthetic_future_outcomes(
@@ -68,5 +69,5 @@ def validate_synthetic_demo(
     """
     return validate_business_outcome(
         assignments, features, synthetic_future_outcomes(assignments, as_of_date),
-        as_of_date, outcome_source=SYNTHETIC_OUTCOME_SOURCE, **kwargs
+        as_of_date, validation_kind=SYNTHETIC_VALIDATION_KIND, **kwargs
     )

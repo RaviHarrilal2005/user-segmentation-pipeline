@@ -19,7 +19,7 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from .. import tracking
-from ..config import BusinessOutcomeApproval, SegmentationConfig
+from ..config import VALIDATION_KINDS, BusinessOutcomeApproval, SegmentationConfig
 from ..modeling import train_and_select
 from . import delta_io
 from .features_spark import build_user_features_spark, filter_bot_traffic
@@ -350,6 +350,13 @@ def main() -> int:
     parser.add_argument("--business-approved-at", type=date.fromisoformat)
     parser.add_argument("--business-evidence-uri")
     parser.add_argument(
+        "--validation-kind",
+        choices=VALIDATION_KINDS,
+        help="What the outcomes were: measured behaviour, or generated for a demo. "
+             "Required with an approval record; argparse rejects anything else, so a "
+             "run cannot reach the manifest describing its evidence as it pleases.",
+    )
+    parser.add_argument(
         "--mlflow-experiment",
         help="Workspace experiment path. Omit to run without tracking.",
     )
@@ -375,12 +382,17 @@ def main() -> int:
         args.business_approved_by,
         args.business_approved_at,
         args.business_evidence_uri,
+        args.validation_kind,
     )
     if any(value is not None for value in approval_values) and not all(approval_values):
         parser.error(
             "business approval requires --business-validation-id, --business-outcome-metric, "
-            "--business-approved-by, --business-approved-at, and --business-evidence-uri together"
+            "--business-approved-by, --business-approved-at, --business-evidence-uri and "
+            "--validation-kind together"
         )
+    # Field order matches the dataclass, and `--validation-kind` is inside the group
+    # rather than beside it: an approval that does not say what it was validated
+    # against is not a lesser approval, it is an incomplete one.
     approval = (
         BusinessOutcomeApproval(*approval_values) if all(approval_values) else None
     )

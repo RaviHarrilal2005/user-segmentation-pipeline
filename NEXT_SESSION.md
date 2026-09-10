@@ -6,11 +6,16 @@ A deliberately right-sized batch segmentation reference, not a distributed ML de
 does governed event ingestion and feature snapshots; sklearn does the ~100k-row per-user
 modelling population on a single node.
 
+**All data here is generated and there are no real users.** That is a settled decision, not a
+gap waiting to be filled: `synthetic` is a supported validation kind, recorded per run, and the
+`measured` path stays implemented for the case that never comes. Do not add language claiming
+campaign lift, revenue impact, or observed customer behaviour — see README's opening section.
+
 ## Start here
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 100 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 106 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
@@ -37,7 +42,7 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Compute | Serverless only. Classic job clusters are rejected outright. |
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
-| Manifest | 8 runs: 4 complete, 4 withdrawn |
+| Manifest | 8 runs: 4 complete, 4 withdrawn. Rows predate `business_validation_kind` |
 | Deployed wheel | stamped `fa5ce94`; `bundle deploy` builds from the checkout, so the stamp is the source |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
@@ -64,6 +69,13 @@ that file is why a fresh clone fails `bundle validate`; recreate it with `catalo
 `mlflow_registered_model`. The last two default to empty — no tracking, and no registration — so
 a clone without them still runs, it just records nothing. `schedule_pause` and
 `service_principal` are also bundle variables, but their defaults are right for dev.
+
+The manifest on the workspace was written before `business_validation_kind` existed, so its
+eight rows have no value for it. The next publish adds the column through the same additive
+migration the provenance columns used — schema merging is enabled only while a column this build
+writes is genuinely missing, then off again. Existing rows will read `NULL` there, which is
+accurate: nothing recorded what those runs were validated against, and backfilling a guess would
+be worse than the gap.
 
 Withdrawn runs are runtime probes. They exist because measuring the job required publishing,
 and publication is the last step. Withdraw any probe you publish — the exact command is under
@@ -98,6 +110,7 @@ databricks api post /api/2.2/jobs/run-now --json '{
     "--business-validation-id","...","--business-outcome-metric","...",
     "--business-approved-by","...","--business-approved-at","2026-09-09",
     "--business-evidence-uri","...",
+    "--validation-kind","synthetic",
     "--correction-horizon-days","7",
     "--mlflow-experiment","/Users/rharrilal2023@fau.edu/user-segmentation-pipeline"]}'
 ```
@@ -157,7 +170,10 @@ structure the spend-quantile rule cannot reproduce.
   derived `current_segments`, and an append-only withdrawal path.
 - A seven-day correction horizon that reprocesses only historical dates whose event window
   actually changed.
-- Offline business-outcome validation against a spend-tier baseline, gated on approval provenance.
+- Offline outcome validation against a spend-tier baseline, gated on approval provenance, with
+  the kind of outcomes recorded per run: `validation_kind` is one of `synthetic` or `measured`,
+  required alongside the rest of the approval record, and written to `segment_run_manifest` as
+  its own column rather than as a prefix inside the validation id.
 - MLflow tracking wired into the job: off unless an experiment is configured, fatal at parse time
   if configured without MLflow installed, degrading (never fatal) if it breaks mid-run. It fills
   the `artifact_uri` manifest column and tags the Delta run id back onto the MLflow run.
@@ -212,18 +228,15 @@ structure the spend-quantile rule cannot reproduce.
    path's *result state* had never been looked at, only its log output. Treat any assertion in
    this file about what the deployed job does, as opposed to what the code says, as unverified
    until a run demonstrates it.
-9. **The approval record is five free-text fields and nothing re-derives them.** `job.py` accepts
-   `--business-validation-id` and its four companions as strings, checks only that they are
-   non-empty, and writes them into `segment_run_manifest`. Nothing verifies the id was actually
-   minted by `validate_business_outcome`, so the `synthetic-` prefix that distinguishes a demo
-   sign-off from a measured one holds by convention, not by construction. The sharp edge is that
-   a `synthetic-` id pasted into the job's *static* parameters would let a scheduled run publish,
-   which is precisely the reasoning that keeps the schedule paused (pickup item 3). Related: the
-   digest is built from `as_of_date|spread|lift|n` only, so a validation_id binds the validation
-   *result* and not the evidence file that produced it — an id and an `evidence_uri` can come
-   from different datasets without anything noticing. A default-off `--allow-synthetic-approval`
-   checked at the `business_approval_error` precondition would make dev-only structural. Not
-   done here: it changes the gate's contract, which is a decision for whoever owns the gate.
+9. **The approval record's four remaining text fields are still free text.** `--validation-kind`
+   is now a closed set that argparse and `BusinessOutcomeApproval.__post_init__` both enforce, so
+   the honest-labelling hole this issue was opened for is closed by construction rather than by
+   convention. What is still unverified is the rest: `--business-validation-id` and its three
+   companions are strings nothing re-derives, so an id can be mistyped or carried over from a
+   different validation run. The digest is built from `as_of_date|spread|lift|n` only, so an id
+   binds the validation *result* and not the evidence that produced it — an id and an
+   `evidence_uri` can come from different datasets with nothing noticing. This matters much less
+   now that the kind cannot lie, which is why it is recorded rather than fixed.
 
 ## Runtime: measured, not estimated
 
@@ -264,8 +277,10 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 ## Where to pick up
 
 1. **Get a real approval record.** Define and measure the business outcome, run
-   `validate_business_outcome` against it, and pass the resulting five parameters. Until then the
-   job can only publish probes, and probes should be withdrawn.
+   `validate_business_outcome` against it, and pass the resulting six parameters, including
+   `--validation-kind measured`. Until then the job can only publish probes, and probes should
+   be withdrawn. Note this item is now optional rather than blocking: `synthetic` is a supported
+   kind, so the pipeline publishes honestly without it.
    `validate_synthetic_demo` does **not** shorten this. Its outcomes are a function of
    `segment_label` and nothing else, so the AUC lift it reports measures only that the generator
    used the labels — it approves by construction. It is worth exactly one thing: unblocking the

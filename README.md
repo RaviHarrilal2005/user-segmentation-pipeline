@@ -2,17 +2,38 @@
 
 This is a governed **batch** segmentation project. It deliberately separates scalable event preparation from small-data modeling: use Delta/Spark for ingestion, data-quality checks, point-in-time feature snapshots, and publishing; use a single-node sklearn job for the per-user clustering population.
 
+## What this is, and what the numbers mean
+
+A reference implementation. **Every row of data in this project is generated**, and it
+has no real users: no real customer behaviour, no real revenue, no measured campaign
+lift. Nothing here should be read as evidence about anybody's business.
+
+That is a statement about the data, not about the engineering. Deduplication,
+point-in-time feature snapshots, schema validation, the transactional publish-and-
+withdraw path, the correction horizon, run provenance, and the deployment behaviour on
+Databricks are all real and all exercised. What generated data cannot demonstrate is
+causal impact, so this project does not claim any.
+
+The distinction is enforced rather than promised. Every published run records a
+`validation_kind` of either `synthetic` or `measured` in `segment_run_manifest`, the
+job will not accept an approval record without one, and the value is a closed set that
+argparse and the approval record both reject anything outside of. `synthetic` is a
+fully supported mode and the normal case here -- it is not a degraded one, and it is
+not a way of pretending. It is the pipeline saying plainly what it was validated
+against. The `measured` path is implemented and works; it simply has nothing to run on.
+
 ## Promotion contract
 
-No candidate becomes a campaign-targetable segment merely for having a silhouette score. A candidate must pass silhouette, held-out stability, minimum- and maximum-cluster-share, and baseline gates -- the last rejecting any clustering that merely reproduces a spend-quantile cut. It then requires an approved business validation result (campaign lift, retention differentiation) before registry promotion.
+No candidate becomes a campaign-targetable segment merely for having a silhouette score. A candidate must pass silhouette, held-out stability, minimum- and maximum-cluster-share, and baseline gates -- the last rejecting any clustering that merely reproduces a spend-quantile cut. It then requires an approved validation result before registry promotion, recorded with the kind of outcomes it was validated against.
 
 KMeans and GMM compete as genuine challengers: each picks its own k on its own criterion (silhouette for KMeans, BIC for GMM), and the finalists are separated on algorithm-neutral ground. Exactly one champion reaches the serving table -- never two segment IDs per user.
 
 Campaign publication has a second, deliberately separate gate. A Databricks job must
-receive a complete business-outcome approval record: validation ID, measured outcome,
-approver, approval date, and evidence URI. Without it, the job may build a feature
+receive a complete approval record: validation ID, outcome metric, approver, approval
+date, evidence URI, and the validation kind. Without it, the job may build a feature
 snapshot but exits before writing `segment_history`, `segment_run_manifest`, or
-`current_segments`. The approval fields are persisted in the run manifest for audit.
+`current_segments` -- and it exits by failing the task, so a rejected run alerts rather
+than passing quietly. The approval fields are persisted in the run manifest for audit.
 
 ## Local setup
 
@@ -60,19 +81,29 @@ databricks bundle run segmentation_nightly -t dev
 The nightly schedule ships `PAUSED`; set the `schedule_pause` variable to `UNPAUSED`
 when the workspace and tables exist.
 
-Before enabling campaign publication, add these five task parameters from an approved
-outcome record: `--business-validation-id`, `--business-outcome-metric`,
-`--business-approved-by`, `--business-approved-at YYYY-MM-DD`, and
-`--business-evidence-uri`. The job refuses partial records.
+Before enabling publication, add these six task parameters from an approved outcome
+record: `--business-validation-id`, `--business-outcome-metric`,
+`--business-approved-by`, `--business-approved-at YYYY-MM-DD`,
+`--business-evidence-uri`, and `--validation-kind {synthetic,measured}`. The job
+refuses partial records, and `--validation-kind` is inside that group rather than
+beside it: an approval that does not say what it was validated against is incomplete,
+not merely unlabelled.
 
 Public outcome CSVs must pass `user_segmentation.csv_safety.load_outcomes_csv` before
 validation. It accepts only the exact `user_id,outcome_value,outcome_date` schema,
 enforces size/row limits and ISO dates, and rejects spreadsheet-formula prefixes and
 unrecognised columns. Treat all downloaded cell text as data, never instructions.
 
-For a mechanics-only demo, `synthetic_future_outcomes(assignments, as_of_date)` creates
-a deterministic CSV-shaped future-outcome frame. Label any resulting approval and
-evidence as **synthetic / non-causal**; it must not be presented as real campaign lift.
+`synthetic_future_outcomes(assignments, as_of_date)` creates a deterministic
+CSV-shaped future-outcome frame, and `validate_synthetic_demo` runs the approval
+workflow on it. Draws are keyed on a hash of `user_id` rather than row position, so the
+same users give the same outcomes whatever order Spark hands them over in.
+
+Read what it approves with care. The generated outcome is a function of `segment_label`
+and nothing else, so the validation approves **by construction** -- the reported lift
+measures that the generator used the labels, and nothing about behaviour. That is why
+`validate_synthetic_demo` declares its kind instead of accepting one: no caller can
+route generated outcomes through it into a record that reads as measured.
 
 Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
 then publishes its scheduled date. This admits late events without allowing a historical

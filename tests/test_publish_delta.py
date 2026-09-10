@@ -31,6 +31,7 @@ def _provenance(**kw) -> RunProvenance:
                 validation_id="validation-123", outcome_metric="retention_lift",
                 approved_by="analytics-owner", approved_at=date(2026, 2, 1),
                 evidence_uri="https://example.invalid/validation-123",
+                validation_kind="synthetic",
             ),
         ),
         "source_table": "main.seg.silver_events",
@@ -165,6 +166,9 @@ def test_manifest_binds_full_provenance_not_just_a_delta_version(spark, tmp_path
     assert manifest.events_excluded_by_bot_filter == 12
     assert manifest.business_validation_id == "validation-123"
     assert manifest.business_evidence_uri.endswith("validation-123")
+    # Its own column, so "what were these outcomes" is answerable by reading the
+    # manifest rather than by parsing a prefix back out of the id and trusting it.
+    assert manifest.business_validation_kind == "synthetic"
     assert manifest.code_version, "build identity was not recorded"
     assert len(manifest.config_digest) == 16
 

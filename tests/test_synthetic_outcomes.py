@@ -124,3 +124,28 @@ def test_the_draw_is_stable_across_processes():
         for seed in ("0", "1", "12345")
     }
     assert len(runs) == 1, f"outcome depends on PYTHONHASHSEED: {runs}"
+
+
+def test_the_demo_path_cannot_mislabel_what_it_generated():
+    """`validate_synthetic_demo` declares the kind rather than accepting one.
+
+    A caller cannot pass `validation_kind="measured"` through it to launder generated
+    outcomes into a record that reads as observed behaviour.
+    """
+    import numpy as np
+    import pytest
+
+    from user_segmentation.synthetic_outcomes import validate_synthetic_demo
+
+    rng = np.random.default_rng(3)
+    users = [f"u{i}" for i in range(200)]
+    assignments = pd.DataFrame({"user_id": users, "segment_label": np.tile(["A", "B"], 100)})
+    features = pd.DataFrame({"user_id": users, "total_spend_usd": rng.lognormal(3, .5, 200)})
+
+    result = validate_synthetic_demo(assignments, features, date(2026, 2, 1),
+                                     approved_at=date(2026, 3, 15))
+    assert result.approval.validation_kind == "synthetic"
+
+    with pytest.raises(TypeError):
+        validate_synthetic_demo(assignments, features, date(2026, 2, 1),
+                                approved_at=date(2026, 3, 15), validation_kind="measured")

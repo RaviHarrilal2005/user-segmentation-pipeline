@@ -77,6 +77,7 @@ def _config(**kw) -> SegmentationConfig:
                 validation_id="validation-123", outcome_metric="retention_lift",
                 approved_by="analytics-owner", approved_at=date(2026, 2, 1),
                 evidence_uri="https://example.invalid/validation-123",
+                validation_kind="synthetic",
             )}
     return SegmentationConfig(**{**base, **kw})
 
@@ -86,6 +87,7 @@ def test_campaign_publication_requires_a_complete_business_approval():
     incomplete = BusinessOutcomeApproval(
         validation_id="", outcome_metric="retention_lift", approved_by="owner",
         approved_at=date(2026, 2, 1), evidence_uri="https://example.invalid/evidence",
+        validation_kind="synthetic",
     )
     assert business_approval_error(_config(business_outcome_approval=incomplete)) == "validation_id"
     assert business_approval_error(_config()) is None
@@ -282,3 +284,63 @@ def test_configuring_a_registered_model_without_an_experiment_is_refused(
         job_module.main()
     assert raised.value.code == 2
     assert "--mlflow-registered-model requires --mlflow-experiment" in capsys.readouterr().err
+
+
+def _approval_argv(paths, **overrides):
+    argv = {
+        "--business-validation-id": "synthetic-abc123",
+        "--business-outcome-metric": "outcome_value",
+        "--business-approved-by": "portfolio-owner",
+        "--business-approved-at": "2026-02-01",
+        "--business-evidence-uri": "https://example.invalid/evidence",
+        "--validation-kind": "synthetic",
+    }
+    argv.update(overrides)
+    flat = ["segmentation-job",
+            "--events", paths.events,
+            "--feature-snapshots", paths.feature_snapshots,
+            "--history", paths.tables.history,
+            "--manifest", paths.tables.manifest,
+            "--current", paths.tables.current,
+            "--as-of-date", "2026-02-01"]
+    for flag, value in argv.items():
+        if value is not None:
+            flat += [flag, value]
+    return flat
+
+
+def test_an_approval_without_a_validation_kind_is_incomplete(monkeypatch, spark, tmp_path, capsys):
+    """The kind sits inside the approval group, not beside it.
+
+    An approval that does not say what it was validated against is not a lesser
+    approval that should publish with a caveat; it is an incomplete one.
+    """
+    paths = _paths(spark, tmp_path)
+    monkeypatch.setattr(sys, "argv", _approval_argv(paths, **{"--validation-kind": None}))
+    with pytest.raises(SystemExit) as raised:
+        job_module.main()
+    assert raised.value.code == 2
+    assert "--validation-kind" in capsys.readouterr().err
+
+
+def test_a_validation_kind_outside_the_closed_set_is_refused_before_any_spark_work(
+    monkeypatch, spark, tmp_path, capsys
+):
+    """argparse rejects it at parse time, so an invented kind costs no compute and,
+    more to the point, can never reach the manifest."""
+    paths = _paths(spark, tmp_path)
+    monkeypatch.setattr(sys, "argv", _approval_argv(paths, **{"--validation-kind": "measured-ish"}))
+    with pytest.raises(SystemExit) as raised:
+        job_module.main()
+    assert raised.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_a_synthetic_run_records_its_kind_in_the_manifest(monkeypatch, spark, tmp_path):
+    """End to end: what the CLI declared is what the serving record says."""
+    paths = _paths(spark, tmp_path)
+    monkeypatch.setattr(sys, "argv", _approval_argv(paths))
+    assert job_module.main() == 0
+
+    manifest = spark.read.format("delta").load(paths.tables.manifest).toPandas()
+    assert list(manifest.business_validation_kind) == ["synthetic"]

@@ -96,6 +96,7 @@ class RunProvenance:
     config_digest: str
     artifact_uri: str
     business_validation_id: str
+    business_validation_kind: str
     business_outcome_metric: str
     business_approved_by: str
     business_approved_at: str
@@ -126,6 +127,9 @@ class RunProvenance:
             config_digest=config_digest(config),
             artifact_uri=artifact_uri,
             business_validation_id=approval.validation_id if approval else "",
+            # Its own field rather than something a reader has to parse back out of the
+            # id. A run that was validated on generated outcomes says so in a column.
+            business_validation_kind=approval.validation_kind if approval else "",
             business_outcome_metric=approval.outcome_metric if approval else "",
             business_approved_by=approval.approved_by if approval else "",
             business_approved_at=approval.approved_at.isoformat() if approval else "",

@@ -110,7 +110,8 @@ def publish_run(
           provenance.bot_filter_version, provenance.events_excluded_by_bot_filter,
           provenance.users_excluded_by_bot_filter, provenance.code_version,
           provenance.config_digest, provenance.artifact_uri,
-          provenance.business_validation_id, provenance.business_outcome_metric,
+          provenance.business_validation_id, provenance.business_validation_kind,
+          provenance.business_outcome_metric,
           provenance.business_approved_by, provenance.business_approved_at,
           provenance.business_evidence_uri)],
         schema=("run_id string, feature_snapshot_id string, as_of_date string, "
@@ -122,7 +123,8 @@ def publish_run(
                 "bot_filter_version string, events_excluded_by_bot_filter int, "
                 "users_excluded_by_bot_filter int, code_version string, "
                 "config_digest string, artifact_uri string, "
-                "business_validation_id string, business_outcome_metric string, "
+                "business_validation_id string, business_validation_kind string, "
+                "business_outcome_metric string, "
                 "business_approved_by string, business_approved_at string, "
                 "business_evidence_uri string"),
     )

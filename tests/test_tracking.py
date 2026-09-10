@@ -21,7 +21,7 @@ from user_segmentation.modeling import SegmentationRun
 APPROVAL = BusinessOutcomeApproval(
     validation_id="validation-123", outcome_metric="retention_lift",
     approved_by="analytics-owner", approved_at=date(2026, 2, 1),
-    evidence_uri="https://example.invalid/validation-123",
+    evidence_uri="https://example.invalid/validation-123", validation_kind="synthetic",
 )
 
 

@@ -1,16 +1,39 @@
 from dataclasses import dataclass, field
 from datetime import date
 
+# What the outcomes a run was approved against actually were. A closed set, because
+# the honest answer is one of exactly two things and anything else is a typo or a
+# fiction. `synthetic` is a fully supported mode, not a degraded one: this pipeline is
+# a reference implementation with no real users, so generated outcomes are the normal
+# case. What it may never do is go unrecorded.
+VALIDATION_KINDS = ("measured", "synthetic")
+
 
 @dataclass(frozen=True)
 class BusinessOutcomeApproval:
-    """Human approval of a measured outcome, required for campaign serving."""
+    """Sign-off on the outcomes a run was validated against, required before serving."""
 
     validation_id: str
     outcome_metric: str
     approved_by: str
     approved_at: date
     evidence_uri: str
+    validation_kind: str
+
+    def __post_init__(self) -> None:
+        # Raised rather than reported through `missing_fields`, which is deliberate:
+        # the four text fields above are free-form human input, where the useful
+        # response to a blank is "you forgot this". `validation_kind` is a choice
+        # between two known values, where the useful response to anything else is to
+        # refuse. It used to be a prefix glued onto `validation_id` -- a label that
+        # held by convention, since nothing read it back or checked it -- so a run
+        # validated on generated outcomes could reach the manifest claiming anything
+        # the operator typed.
+        if self.validation_kind not in VALIDATION_KINDS:
+            raise ValueError(
+                f"validation_kind must be one of {VALIDATION_KINDS}, "
+                f"got {self.validation_kind!r}"
+            )
 
     def missing_fields(self) -> list[str]:
         values = {

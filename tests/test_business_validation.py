@@ -173,3 +173,53 @@ def test_an_approval_on_the_day_the_last_outcome_lands_is_allowed():
         approved_at=date(2026, 3, 1), evidence_uri="https://example.test/report",
     )
     assert result.approved, result.reason
+
+
+def test_the_validation_kind_is_a_closed_set():
+    """`synthetic` used to be a prefix glued onto the validation_id by a caller.
+
+    Nothing read it back or checked it, so the label held by convention: a run
+    validated on generated outcomes could reach `segment_run_manifest` describing its
+    evidence as anything the operator typed. The kind is now a value the record
+    refuses to hold unless it is one of the two things it can honestly be.
+    """
+    from user_segmentation.config import VALIDATION_KINDS, BusinessOutcomeApproval
+
+    assert set(VALIDATION_KINDS) == {"measured", "synthetic"}
+
+    # On the record itself, not only on the path that happens to mint one. Asserting
+    # this through `validate_business_outcome` alone passed even with the record's own
+    # check deleted, because that function repeats the check -- so the test proved the
+    # duplicate and not the guarantee. Anything holding an approval must be unable to
+    # hold a dishonest one, however it was constructed.
+    with pytest.raises(ValueError, match="validation_kind must be one of"):
+        BusinessOutcomeApproval(
+            "id", "outcome_value", "owner", date(2026, 2, 1),
+            "https://example.test/evidence", "real-ish",
+        )
+    with pytest.raises(ValueError, match="validation_kind must be one of"):
+        BusinessOutcomeApproval(
+            "id", "outcome_value", "owner", date(2026, 2, 1),
+            "https://example.test/evidence", "",
+        )
+
+    assignments, features, outcomes = _frames()
+    with pytest.raises(ValueError, match="validation_kind must be one of"):
+        validate_business_outcome(
+            assignments, features, outcomes, date(2026, 2, 1),
+            approved_at=date(2026, 3, 15), validation_kind="real-ish",
+        )
+
+
+def test_the_minted_record_carries_the_kind_as_a_field_not_just_a_prefix():
+    assignments, features, outcomes = _frames()
+    result = validate_business_outcome(
+        assignments, features, outcomes, date(2026, 2, 1),
+        approved_at=date(2026, 3, 15), evidence_uri="https://example.test/report",
+        validation_kind="synthetic",
+    )
+    assert result.approved, result.reason
+    assert result.approval.validation_kind == "synthetic"
+    # The prefix stays so the id remains self-describing wherever it is quoted alone,
+    # but it is now a consequence of the field rather than the only record of it.
+    assert result.approval.validation_id.startswith("synthetic-")
