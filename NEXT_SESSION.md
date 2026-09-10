@@ -17,8 +17,10 @@ JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 95 
 - Python environment: the `.venv` **beside** the project directory, not inside it.
 - Spark tests need `JAVA_HOME` (Homebrew's openjdk@17 is not on PATH) and unsandboxed local
   socket access to start Py4J.
-- Git: `main` at `6392de5`, pushed to `origin`
-  (`github.com/RaviHarrilal2005/user-segmentation-pipeline`, private). Working tree clean.
+- Git: `main`, pushed to `origin`
+  (`github.com/RaviHarrilal2005/user-segmentation-pipeline`, private), working tree clean when
+  this was written. Read the sha from `git log`, not from here — a handoff that pins its own
+  commit is wrong the moment it is committed. A Codex session shares this tree, so check anyway.
 - Local toolchain installed previously: `openjdk@17` (Homebrew, no sudo), `pyspark==3.5.3`,
   `delta-spark==3.2.1`, `setuptools<82` for the `distutils` shim pyspark 3.5 still imports on
   Python 3.13.
@@ -36,8 +38,21 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
 | Manifest | 8 runs: 4 complete, 4 withdrawn |
-| Deployed wheel | stamped `6392de5`, matching `origin/main`; an `artifacts:` block makes deploy build it |
+| Deployed wheel | stamped `6392de5`; `bundle deploy` builds from the checkout, so the stamp is the source |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
+
+To read the deployed stamp rather than trusting the row above, export the wheel and open
+`user_segmentation/_build_info.py` inside it:
+
+```bash
+databricks workspace export \
+  "/Workspace/Users/rharrilal2023@fau.edu/.bundle/user-segmentation-pipeline/dev/artifacts/.internal/user_segmentation_pipeline-0.1.0-py3-none-any.whl" \
+  --file /tmp/deployed.whl --format AUTO
+python3 -c "import zipfile;print(zipfile.ZipFile('/tmp/deployed.whl').read('user_segmentation/_build_info.py').decode())"
+```
+
+A `-dirty` suffix means it was built from an uncommitted tree and is not reproducible from its
+sha alone.
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
