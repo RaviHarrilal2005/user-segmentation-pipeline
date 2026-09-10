@@ -43,7 +43,7 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
 | Manifest | 8 runs: 4 complete, 4 withdrawn. Rows predate `business_validation_kind` |
-| Deployed wheel | stamped `fa5ce94`; `bundle deploy` builds from the checkout, so the stamp is the source |
+| Deployed wheel | stamped `fa5ce94` — **three `src/` commits behind `main`**, see below |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
 To read the deployed stamp rather than trusting the row above, export the wheel and open
@@ -61,6 +61,19 @@ sha alone. To decide whether a stamp behind `HEAD` actually matters, run
 `git log <stamp>..HEAD --stat` and look for paths under `src/`: this file changes far more often
 than the code does, and a run of documentation commits does not need a redeploy. Anything under
 `src/` does.
+
+**The deployed wheel is stale and it matters.** `git log fa5ce94..HEAD -- src/` returns three
+commits — the whole `validation_kind` feature and the model signature — so the workspace is
+running code that predates all of it. Redeploy before trusting anything the job does:
+
+```bash
+databricks bundle deploy -t dev
+```
+
+Two things change on the first run after that redeploy. The job now refuses to publish without
+`--validation-kind`, so any manual run needs it in the approval arguments. And the first publish
+migrates the manifest, adding `business_validation_kind` to a table whose eight existing rows
+have no value for it.
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
@@ -278,6 +291,10 @@ than GMM — which biases the very tiebreak the two finalists are separated on. 
 removed. A larger driver removes the constraint entirely at no statistical cost.
 
 ## Where to pick up
+
+**Before anything that touches the workspace: redeploy.** The deployed wheel is three `src/`
+commits behind `main` (details in "Live workspace state"). Every item below that runs the job
+assumes this is done first.
 
 1. **Get a real approval record.** Define and measure the business outcome, run
    `validate_business_outcome` against it, and pass the resulting six parameters, including
