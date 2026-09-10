@@ -10,14 +10,14 @@ modelling population on a single node.
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 80 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 95 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
 - Python environment: the `.venv` **beside** the project directory, not inside it.
 - Spark tests need `JAVA_HOME` (Homebrew's openjdk@17 is not on PATH) and unsandboxed local
   socket access to start Py4J.
-- Git: `main` at `4c27451` plus this handoff commit, pushed to `origin`
+- Git: `main` at `6392de5`, pushed to `origin`
   (`github.com/RaviHarrilal2005/user-segmentation-pipeline`, private). Working tree clean.
 - Local toolchain installed previously: `openjdk@17` (Homebrew, no sudo), `pyspark==3.5.3`,
   `delta-spark==3.2.1`, `setuptools<82` for the `distutils` shim pyspark 3.5 still imports on
@@ -36,28 +36,35 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
 | Manifest | 8 runs: 4 complete, 4 withdrawn |
-| Deployed wheel | built by `bundle deploy` from the checkout; an `artifacts:` block enforces that |
+| Deployed wheel | stamped `6392de5`, matching `origin/main`; an `artifacts:` block makes deploy build it |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
 that file is why a fresh clone fails `bundle validate`; recreate it with `catalog: workspace`,
-`schema: segmentation_dev`, an `alert_email`, and an `mlflow_experiment`. The last one
-defaults to empty, which means tracking off, so a clone without it still runs — it just records
-nothing.
+`schema: segmentation_dev`, an `alert_email`, an `mlflow_experiment`, and an
+`mlflow_registered_model`. The last two default to empty — no tracking, and no registration — so
+a clone without them still runs, it just records nothing. `schedule_pause` and
+`service_principal` are also bundle variables, but their defaults are right for dev.
 
 Withdrawn runs are runtime probes. They exist because measuring the job required publishing,
-and publication is the last step. Withdraw any probe you publish — see the runbook — rather than
-leaving it in serving, and label its approval record so it cannot read as a real one: those
-fields are free text and they land in `segment_run_manifest` as provenance.
+and publication is the last step. Withdraw any probe you publish — the exact command is under
+"Running it" below — rather than leaving it in serving, and label its approval record so it
+cannot read as a real one: those fields are free text and they land in `segment_run_manifest`
+as provenance.
 
 ## Running it
 
+Everything below names live workspace values — job id, table names, experiment path. Re-check
+them against the table above, and against `databricks bundle validate -t dev`, before running any
+of it. `README.md` covers first-time setup and CLI auth; this file assumes both are done.
+
 The job **refuses to publish without a business-outcome approval record**, so a bare run exits 2
-and now **fails the task** by design — it used to report SUCCESS, see open issue 8. Triggering it
-with no `python_params` at all is the cheapest way to exercise the scheduled parameter list,
-including the `{{job.trigger.time.iso_date}}` substitution, for about 80 seconds of compute. A
-manual run that should reach the model needs the full parameter list:
+and now **fails the task** by design — it used to report SUCCESS, see open issue 8. Run
+`836995058935932` is the one that demonstrated the fix, reporting FAILED with `SystemExit: 2`.
+Triggering the job with no `python_params` at all is the cheapest way to exercise the scheduled
+parameter list, including the `{{job.trigger.time.iso_date}}` substitution, for about 80 seconds
+of compute. A manual run that should reach the model needs the full parameter list:
 
 ```bash
 databricks bundle deploy -t dev
@@ -73,21 +80,45 @@ databricks api post /api/2.2/jobs/run-now --json '{
     "--business-validation-id","...","--business-outcome-metric","...",
     "--business-approved-by","...","--business-approved-at","2026-09-09",
     "--business-evidence-uri","...",
+    "--correction-horizon-days","7",
     "--mlflow-experiment","/Users/rharrilal2023@fau.edu/user-segmentation-pipeline"]}'
 ```
 
 Overriding `python_params` replaces the job definition's list entirely, so anything the job
-normally passes — the correction horizon, the MLflow experiment — has to be repeated there.
+normally passes — the correction horizon, the MLflow experiment — has to be repeated there,
+which is why they appear above. `--lookback-days` is omitted because its default of 30 is what
+the job uses; add `--mlflow-registered-model` if you are trying to exercise registration.
 
 Prefer `jobs/run-now` over `bundle run`: `bundle run` cancels the run if the CLI process dies,
-which has happened here. To take a run out of serving:
+which has happened here.
 
-```
-segmentation-withdraw --history ... --manifest ... --current ... \
-  --run-id <run_id> --reason "why"
+To take a run out of serving, the `segmentation-withdraw` entry point runs as a one-off
+`jobs/runs/submit` against the already-deployed wheel — there is no job resource for it. This
+exact call withdrew probe `04f2ce56` on 2026-09-10 and restored `9e26b2f8` to serving:
+
+```bash
+databricks api post /api/2.2/jobs/runs/submit --json '{
+  "run_name": "withdraw <what and why>",
+  "environments": [{"environment_key": "seg", "spec": {"client": "3", "dependencies": [
+    "/Workspace/Users/rharrilal2023@fau.edu/.bundle/user-segmentation-pipeline/dev/artifacts/.internal/user_segmentation_pipeline-0.1.0-py3-none-any.whl"]}}],
+  "tasks": [{
+    "task_key": "withdraw",
+    "environment_key": "seg",
+    "python_wheel_task": {
+      "package_name": "user_segmentation_pipeline",
+      "entry_point": "segmentation-withdraw",
+      "parameters": [
+        "--history","workspace.segmentation_dev.segment_history",
+        "--manifest","workspace.segmentation_dev.segment_run_manifest",
+        "--current","workspace.segmentation_dev.current_segments",
+        "--run-id","<segment run_id, not the Databricks run id>",
+        "--reason","<why>"]}}]}'
 ```
 
-submitted as a one-off `jobs/runs/submit` wheel task against the deployed wheel.
+`--run-id` is the UUID from the job's `PUBLISHED run_id=` line, not the numeric Databricks run
+id, and it repeats for multiple runs. The task prints `WITHDRAWN ... now_serving=` and then
+`SERVING run_id=`, which is how you confirm what took over. The wheel path is the deploy target,
+so it points at whatever `bundle deploy` last uploaded.
 
 The source table is synthetic and is not in the repo. It holds four behavioural archetypes chosen
 so the clusters are *not* a spend ordering, which is what lets a run clear `max_baseline_ari` on
@@ -112,7 +143,9 @@ structure the spend-quantile rule cannot reproduce.
 - MLflow tracking wired into the job: off unless an experiment is configured, fatal at parse time
   if configured without MLflow installed, degrading (never fatal) if it breaks mid-run. It fills
   the `artifact_uri` manifest column and tags the Delta run id back onto the MLflow run.
-  Registration is gated on the approval record, not on the statistical gates.
+  Registration takes *both* gates: a statistically rejected run never reaches `log_model` at all,
+  and an eligible one is registered only if it also carries an approval record. Approval is an
+  additional authorization on top of the statistical gates, not a substitute for them.
 - A local CLI and a Databricks asset bundle that builds the wheel it deploys.
 
 ## Open issues
@@ -217,8 +250,11 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
    run `04f2ce56` created the experiment, logged its candidates and champion, and put
    `dbfs:/databricks/mlflow-tracking/1974456765616304/d61df256.../artifacts` in the manifest's
    `artifact_uri`, which had been an empty column since it was added. That probe is withdrawn.
-   The registry path is not exercised: it needs `mlflow_registered_model` set and a run carrying
-   an approval record, so it unblocks with item 1 rather than on its own.
+   The registry path is not exercised: it needs a run carrying an approval record, so it unblocks
+   with item 1 rather than on its own, plus `mlflow_registered_model` set — in
+   `.databricks/bundle/dev/variable-overrides.json` for the scheduled job, or as
+   `--mlflow-registered-model` for a manual run. Use a three-part Unity Catalog name
+   (`workspace.segmentation_dev.<model>`); registration is what promotes the logged champion.
 5. **Add a Silver arrival timestamp** if targeted late-event correction is wanted; otherwise keep
    the current window-comparison policy and its known blind spot.
 6. **Give the logged model a signature.** MLflow warned `Model logged without a signature and
@@ -255,8 +291,8 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
   asserted only `exit code 2`, which the fixture would have produced anyway for an unrelated
   reason. Give it the reasoning, not just the diff, and ask what is weaker than it looks.
 - Several defects here were found by reading diffs, not by failing tests — a passing suite is not
-  evidence that a statistical change is sound, and neither is a green deploy evidence that the
-  thing deployed is the thing you built: `bundle deploy` uploaded a stale wheel for three commits
-  without a word. When a change claims a cost saving, measure it on
-  the target environment: a laptop measurement of the stability budget was wrong by two orders of
-  magnitude relative to the serverless driver.
+  evidence that a statistical change is sound. Nor is a green deploy evidence that the thing
+  deployed is the thing you built: `bundle deploy` uploaded a stale wheel for three commits
+  without a word. When a change claims a cost saving, measure it on the target environment: a
+  laptop measurement of the stability budget was wrong by two orders of magnitude relative to the
+  serverless driver.
