@@ -15,7 +15,7 @@ campaign lift, revenue impact, or observed customer behaviour — see README's o
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 109 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 115 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
@@ -309,12 +309,34 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
    (`workspace.segmentation_dev.<model>`); registration is what promotes the logged champion.
 5. **Add a Silver arrival timestamp** if targeted late-event correction is wanted; otherwise keep
    the current window-comparison policy and its known blind spot.
-6. **Give the logged model a signature.** MLflow warned `Model logged without a signature and
-   input example`, so nothing records what the champion expects as input, and it also warned that
-   `user-segmentation-pipeline` is not on public PyPI — loading that model elsewhere means
-   installing the wheel by hand. Inferring a signature needs the feature matrix, which
-   `tracking._log_run` is not given today, so it is a small signature change rather than a
-   one-liner.
+6. **Make the champion loadable off this workspace.** The signature half of MLflow's warning is
+   done (see below); the other half is not. MLflow also warned that `user-segmentation-pipeline`
+   is not on public PyPI, so anything loading the logged champion elsewhere has to install the
+   wheel by hand. Either publish the wheel somewhere reachable or accept it and say so in the
+   model description — a signature that says what the model takes is of limited use to someone
+   who cannot import the module that defines `SignedLog1p`.
+
+### Done: the champion's input contract
+
+`SegmentationRun` now carries `input_example`, and `tracking._signature_kwargs` turns it into an
+MLflow signature at `log_model` time. Three choices are worth knowing before changing it:
+
+- The example is **five per-column quantile rows, not the first five rows**. The features frame
+  arrives via `toPandas()` and Spark does not order rows, so a positional slice would put a
+  different example in each run's artifact for the same data. `quantile` also returns float64 for
+  every column, which is what the model is actually fitted on (`to_numpy(dtype=float)`) — raw
+  rows would advertise the integer count columns as `long` and describe an input the champion has
+  never seen. Both properties have tests, and both tests fail if the example goes back to `head`.
+- It is derived from the **feature matrix only** — never assignments, labels, or outcomes. The
+  signature describes what the model takes in, and nothing about the run's conclusions.
+- **A signature failure must not cost the logged model.** `_signature_kwargs` catches locally
+  rather than letting the handler around `_log_run` take it, because that handler abandons the
+  whole log and empties `artifact_uri` — throwing the champion away over a description of it.
+  MLflow's own "logged without a signature" warning is then the accurate outcome.
+
+The MLflow run also tags `business_validation_kind` alongside `business_validation_id` now. A
+registered model gets read on its own, away from the manifest row it published, and an approval
+id without its kind beside it is how generated outcomes come to read as measured ones.
 
 ## Useful files
 

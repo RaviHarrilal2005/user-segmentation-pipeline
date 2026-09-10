@@ -187,3 +187,36 @@ def test_the_reported_stability_interval_is_not_called_a_confidence_interval():
     assert "not a confidence interval" in " ".join(
         StabilityEstimate.__doc__.lower().split()
     )
+
+
+def test_the_input_example_describes_what_the_champion_accepts():
+    """It must survive `model.predict` unchanged, or it documents nothing.
+
+    The example exists to be turned into an MLflow signature, and a signature the
+    model cannot honour is worse than none: it would advertise an input contract that
+    fails the first time someone loads the champion and takes it at its word.
+    """
+    frame = _archetypes()
+    # A genuinely integral count column, which the generated frame does not otherwise
+    # have. The model is fitted on `to_numpy(dtype=float)`, so an example that kept
+    # this as `long` would describe an input the champion has never been given.
+    frame["total_clicks"] = frame["total_clicks"].round().astype("int64")
+    result = train_and_select(frame, _config())
+    example = result.input_example
+    assert list(example.columns) == list(_config().feature_columns)
+    assert (example.dtypes == np.float64).all()
+    assert len(result.model.predict(example)) == len(example)
+
+
+def test_the_input_example_does_not_depend_on_row_order():
+    """The features frame reaches the model from `toPandas()`, which does not order.
+
+    A positional slice would put a different example in each run's artifact for the
+    same data, so this asserts the property that ruled one out.
+    """
+    frame = _archetypes()
+    shuffled = frame.iloc[::-1].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        train_and_select(frame, _config()).input_example,
+        train_and_select(shuffled, _config()).input_example,
+    )

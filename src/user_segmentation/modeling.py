@@ -96,6 +96,27 @@ class SegmentationRun:
     # from a laptop. Model selection was 945s of a 1061s Databricks run while the
     # same grid takes about 62s locally, so the split matters and the machine does.
     phase_seconds: dict[str, float] = field(default_factory=dict)
+    # A few rows in the shape `model.predict` accepts, for the tracking layer to turn
+    # into an MLflow signature. Empty when there is no champion to describe: the two
+    # rejection paths below return a pipeline that is never logged.
+    input_example: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+# Spanning the input range rather than the first rows of the frame, for three reasons.
+# The frame arrives from `toPandas()` and Spark does not guarantee row order, so a
+# positional slice would put a different example in the artifact on every run of the
+# same data. `quantile` returns float64 for every column, which is what the model was
+# actually fitted on -- raw rows would advertise the integer count columns as `long` and
+# make the signature describe an input the champion has never seen. And a quantile row
+# is a composite rather than any single row of the frame, so the artifact carries a
+# description of the input distribution and not a copy of anyone's record.
+_INPUT_EXAMPLE_QUANTILES = (0.05, 0.25, 0.50, 0.75, 0.95)
+
+
+def _input_example(clean: pd.DataFrame, feature_columns: tuple[str, ...]) -> pd.DataFrame:
+    """Rows in the shape the champion accepts, for the model signature."""
+    example = clean.loc[:, list(feature_columns)].quantile(list(_INPUT_EXAMPLE_QUANTILES))
+    return example.astype(float).reset_index(drop=True)
 
 
 def _preprocessor() -> Pipeline:
@@ -342,4 +363,5 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
     assignments["as_of_date"] = config.as_of_date.isoformat()
     return SegmentationRun(Pipeline([("preprocess", prep), ("cluster", model)]),
                            candidate_frame, assignments, True, None,
-                           phase_seconds=phase_seconds)
+                           phase_seconds=phase_seconds,
+                           input_example=_input_example(clean, config.feature_columns))

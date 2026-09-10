@@ -34,6 +34,7 @@ def require_mlflow() -> Any:
     """Import MLflow or fail loudly. Called at startup when tracking is configured."""
     try:
         import mlflow
+        import mlflow.models  # `infer_signature`
         import mlflow.sklearn  # registers the sklearn flavour on `mlflow`
     except ImportError as exc:
         raise TrackingUnavailable(
@@ -66,6 +67,26 @@ class TrackedRun:
             )
 
 
+def _signature_kwargs(mlflow: Any, run: SegmentationRun) -> dict[str, Any]:
+    """The champion's input contract, or nothing when it cannot be derived.
+
+    Failure is caught here rather than left to the handler around `_log_run`, which
+    would abandon the whole log -- the champion artifact included -- over a description
+    of it. The same reasoning that keeps tracking from costing a segmentation keeps a
+    signature from costing the logged model; MLflow's own "logged without a signature"
+    warning is then the accurate outcome, and the degraded line says why.
+    """
+    example = getattr(run, "input_example", None)
+    if example is None or example.empty:
+        return {}
+    try:
+        signature = mlflow.models.infer_signature(example, run.model.predict(example))
+    except Exception as error:  # noqa: BLE001
+        print(f"TRACKING_DEGRADED stage=signature error={type(error).__name__}: {error}")
+        return {}
+    return {"signature": signature, "input_example": example}
+
+
 def _log_run(mlflow: Any, config: Any, run: SegmentationRun) -> None:
     """Everything recorded before the publication decision is known."""
     mlflow.log_params({
@@ -95,9 +116,18 @@ def _log_run(mlflow: Any, config: Any, run: SegmentationRun) -> None:
     registered_model = getattr(config, "mlflow_registered_model", None)
     register = bool(approval) and bool(registered_model)
     mlflow.sklearn.log_model(
-        run.model, "champion", registered_model_name=registered_model if register else None
+        run.model, "champion",
+        registered_model_name=registered_model if register else None,
+        **_signature_kwargs(mlflow, run),
     )
     mlflow.set_tag("business_validation_id", approval.validation_id if approval else "PENDING")
+    # The kind travels with the id everywhere the id travels. It is already enforced in
+    # the config record and again where the manifest row is written; a registered model
+    # is the third place someone reads an approval, and reading one there without the
+    # kind beside it is how generated outcomes come to look like measured ones.
+    mlflow.set_tag(
+        "business_validation_kind", approval.validation_kind if approval else "PENDING"
+    )
     mlflow.set_tag("registry_eligible", str(bool(approval)).lower())
 
 

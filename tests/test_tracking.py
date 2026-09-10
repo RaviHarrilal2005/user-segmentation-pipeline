@@ -25,14 +25,25 @@ APPROVAL = BusinessOutcomeApproval(
 )
 
 
-def _run(production_eligible=True, rejection_reason=None):
+class _PredictingModel:
+    """Stands in for the fitted Pipeline, which is all `infer_signature` needs of it."""
+
+    def predict(self, frame):
+        return [0] * len(frame)
+
+
+EXAMPLE = pd.DataFrame({"total_sessions": [1.0, 9.0], "total_spend_usd": [2.0, 40.0]})
+
+
+def _run(production_eligible=True, rejection_reason=None, describable=False):
     return SegmentationRun(
-        model="pipeline-object",
+        model=_PredictingModel() if describable else "pipeline-object",
         candidates=pd.DataFrame({"k": [3], "silhouette": [0.4]}),
         assignments=pd.DataFrame({"user_id": ["u1"], "segment_label": ["loyal"]}),
         production_eligible=production_eligible,
         rejection_reason=rejection_reason,
         phase_seconds={"fit": 1.5},
+        input_example=EXAMPLE if describable else pd.DataFrame(),
     )
 
 
@@ -56,9 +67,12 @@ class FakeMlflow:
         self.metrics = {}
         self.tables = []
         self.logged_models = []
+        self.signatures = []
+        self.input_examples = []
         self.started = 0
         self.ended = 0
         self.sklearn = self
+        self.models = self
 
     def _maybe_fail(self, stage):
         if self.fail_on == stage:
@@ -90,8 +104,15 @@ class FakeMlflow:
         self._maybe_fail("set_tag")
         self.tags[key] = value
 
-    def log_model(self, model, path, registered_model_name=None):
+    def infer_signature(self, inputs, outputs):
+        self._maybe_fail("infer_signature")
+        return f"signature[{','.join(inputs.columns)} -> {len(outputs)}]"
+
+    def log_model(self, model, path, registered_model_name=None, signature=None,
+                  input_example=None):
         self.logged_models.append((path, registered_model_name))
+        self.signatures.append(signature)
+        self.input_examples.append(input_example)
 
 
 @pytest.fixture
@@ -100,6 +121,7 @@ def fake_mlflow(monkeypatch):
         fake = FakeMlflow(fail_on=fail_on)
         monkeypatch.setitem(sys.modules, "mlflow", fake)
         monkeypatch.setitem(sys.modules, "mlflow.sklearn", fake)
+        monkeypatch.setitem(sys.modules, "mlflow.models", fake)
         return fake
 
     return install
@@ -239,3 +261,66 @@ def test_configured_tracking_without_mlflow_is_fatal_for_every_caller(monkeypatc
     config = _config(mlflow_experiment="/Shared/segmentation", business_outcome_approval=APPROVAL)
     with pytest.raises(tracking.TrackingUnavailable), tracking.track_run(config, _run()):
         pass
+
+
+def _describable_config():
+    return _config(mlflow_experiment="/Shared/segmentation", business_outcome_approval=APPROVAL)
+
+
+def test_a_logged_champion_carries_its_input_contract(fake_mlflow):
+    fake = fake_mlflow()
+    with tracking.track_run(_describable_config(), _run(describable=True)):
+        pass
+    assert fake.signatures == ["signature[total_sessions,total_spend_usd -> 2]"]
+    # The example itself is logged too, not just the schema derived from it: the
+    # schema says what the champion accepts, the example is what a reader loads it
+    # with to check that claim.
+    pd.testing.assert_frame_equal(fake.input_examples[0], EXAMPLE)
+
+
+def test_a_run_with_no_example_logs_the_model_without_a_signature(fake_mlflow):
+    """Both rejection paths in `train_and_select` leave `input_example` empty.
+
+    Neither logs a model today, so this is about the field being empty rather than
+    about those paths -- describing an input the run never produced would be worse
+    than the warning MLflow prints for the absence.
+    """
+    fake = fake_mlflow()
+    with tracking.track_run(_describable_config(), _run()):
+        pass
+    assert fake.logged_models == [("champion", None)]
+    assert fake.signatures == [None] and fake.input_examples == [None]
+
+
+def test_a_signature_failure_still_logs_the_champion(fake_mlflow, capsys):
+    """The description must never cost the artifact it describes.
+
+    Without the local handler this raises through `_log_run`, which is caught one
+    level up -- and there the whole log is abandoned and `artifact_uri` emptied, so a
+    failure to summarise the model would have thrown the model away with it.
+    """
+    fake = fake_mlflow(fail_on="infer_signature")
+    with tracking.track_run(_describable_config(), _run(describable=True)) as tracked:
+        assert tracked.artifact_uri.endswith("/artifacts")
+    assert fake.logged_models == [("champion", None)]
+    assert fake.signatures == [None]
+    assert "TRACKING_DEGRADED stage=signature" in capsys.readouterr().out
+
+
+def test_a_registered_champion_records_what_it_was_validated_against(fake_mlflow):
+    """The kind is on the run, not only in the manifest row it publishes.
+
+    A registered model is read on its own, away from the Delta table, so an approval
+    tag that names an id without its kind lets generated outcomes read as measured
+    ones at the one place a reader is most likely to trust them.
+    """
+    fake = fake_mlflow()
+    config = _config(
+        mlflow_experiment="/Shared/segmentation",
+        mlflow_registered_model="workspace.segmentation_dev.champion",
+        business_outcome_approval=APPROVAL,
+    )
+    with tracking.track_run(config, _run(describable=True)):
+        pass
+    assert fake.tags["business_validation_kind"] == "synthetic"
+    assert fake.tags["business_validation_id"] == "validation-123"
