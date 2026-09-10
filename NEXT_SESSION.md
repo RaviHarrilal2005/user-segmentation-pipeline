@@ -1,6 +1,6 @@
 # Next-session handoff — User Segmentation Pipeline
 
-Last updated: 2026-09-09
+Last updated: 2026-09-10
 
 A deliberately right-sized batch segmentation reference, not a distributed ML demo. Delta/Spark
 does governed event ingestion and feature snapshots; sklearn does the ~100k-row per-user
@@ -17,7 +17,7 @@ JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 80 
 - Python environment: the `.venv` **beside** the project directory, not inside it.
 - Spark tests need `JAVA_HOME` (Homebrew's openjdk@17 is not on PATH) and unsandboxed local
   socket access to start Py4J.
-- Git: `main` at `9da7fea`, pushed to `origin`
+- Git: `main` at `4c27451` plus this handoff commit, pushed to `origin`
   (`github.com/RaviHarrilal2005/user-segmentation-pipeline`, private). Working tree clean.
 - Local toolchain installed previously: `openjdk@17` (Homebrew, no sudo), `pyspark==3.5.3`,
   `delta-spark==3.2.1`, `setuptools<82` for the `distutils` shim pyspark 3.5 still imports on
@@ -35,22 +35,29 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Compute | Serverless only. Classic job clusters are rejected outright. |
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
-| Manifest | 7 runs: 4 complete, 3 withdrawn |
-| Deployed wheel | built from `45e49b1` (+ the `bootstrap_runs=6` edit). **`main` is ahead.** |
+| Manifest | 8 runs: 4 complete, 4 withdrawn |
+| Deployed wheel | built by `bundle deploy` from the checkout; an `artifacts:` block enforces that |
+| Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
 that file is why a fresh clone fails `bundle validate`; recreate it with `catalog: workspace`,
-`schema: segmentation_dev`, and an `alert_email`.
+`schema: segmentation_dev`, an `alert_email`, and an `mlflow_experiment`. The last one
+defaults to empty, which means tracking off, so a clone without it still runs — it just records
+nothing.
 
-Three of the seven runs are withdrawn runtime probes. They exist because measuring the job
-required publishing, and publication is the last step. Withdraw any probe you publish — see the
-runbook — rather than leaving it in serving.
+Withdrawn runs are runtime probes. They exist because measuring the job required publishing,
+and publication is the last step. Withdraw any probe you publish — see the runbook — rather than
+leaving it in serving, and label its approval record so it cannot read as a real one: those
+fields are free text and they land in `segment_run_manifest` as provenance.
 
 ## Running it
 
 The job **refuses to publish without a business-outcome approval record**, so a bare run exits 2
-by design. A manual run needs the full parameter list:
+and now **fails the task** by design — it used to report SUCCESS, see open issue 8. Triggering it
+with no `python_params` at all is the cheapest way to exercise the scheduled parameter list,
+including the `{{job.trigger.time.iso_date}}` substitution, for about 80 seconds of compute. A
+manual run that should reach the model needs the full parameter list:
 
 ```bash
 databricks bundle deploy -t dev
@@ -65,8 +72,12 @@ databricks api post /api/2.2/jobs/run-now --json '{
     "--as-of-date","2026-09-13",
     "--business-validation-id","...","--business-outcome-metric","...",
     "--business-approved-by","...","--business-approved-at","2026-09-09",
-    "--business-evidence-uri","..."]}'
+    "--business-evidence-uri","...",
+    "--mlflow-experiment","/Users/rharrilal2023@fau.edu/user-segmentation-pipeline"]}'
 ```
+
+Overriding `python_params` replaces the job definition's list entirely, so anything the job
+normally passes — the correction horizon, the MLflow experiment — has to be repeated there.
 
 Prefer `jobs/run-now` over `bundle run`: `bundle run` cancels the run if the CLI process dies,
 which has happened here. To take a run out of serving:
@@ -98,7 +109,11 @@ structure the spend-quantile rule cannot reproduce.
 - A seven-day correction horizon that reprocesses only historical dates whose event window
   actually changed.
 - Offline business-outcome validation against a spend-tier baseline, gated on approval provenance.
-- Optional MLflow logging adapter, a local CLI, and a Databricks asset bundle.
+- MLflow tracking wired into the job: off unless an experiment is configured, fatal at parse time
+  if configured without MLflow installed, degrading (never fatal) if it breaks mid-run. It fills
+  the `artifact_uri` manifest column and tags the Delta run id back onto the MLflow run.
+  Registration is gated on the approval record, not on the statistical gates.
+- A local CLI and a Databricks asset bundle that builds the wheel it deploys.
 
 ## Open issues
 
@@ -113,10 +128,12 @@ structure the spend-quantile rule cannot reproduce.
 2. **Feature policy needs a product owner.** Is `total_spend_usd` net revenue including refunds,
    or gross purchases plus an explicit refund feature? The signed transform preserves negative
    values but does not resolve the semantics.
-3. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, the
-   `UNPAUSED` schedule, and MLflow experiment/registry wiring are all untested. Every run used
-   explicit `--python-params`; the scheduled `{{job.trigger.time.iso_date}}` substitution has
-   never fired. Compute is Free-Edition serverless, so paid-workspace behaviour is unobserved.
+3. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, and the
+   `UNPAUSED` schedule are still untested, as is the MLflow *registry* path — no model has been
+   registered, because that needs an approval record. Compute is Free-Edition serverless, so
+   paid-workspace behaviour is unobserved. Two things that were untested no longer are:
+   `{{job.trigger.time.iso_date}}` substitutes correctly (run 365529016747659 resolved
+   `as_of_date=2026-09-10`), and `mlflow` imports on the serverless driver.
 4. **The correction horizon is not a complete dependency detector.** It compares each candidate
    date's raw event-window multiset between the Delta version its last complete run observed and
    the current one, skipping byte-identical windows, and corrects conservatively when an old
@@ -130,6 +147,20 @@ structure the spend-quantile rule cannot reproduce.
 6. **Runtime margin is thin and environment-specific.** 11m41s against a 15-minute budget, with
    ~10% run-to-run variance observed. See the runtime note below before changing the candidate
    grid, the population, or `bootstrap_runs`.
+7. **A rejected run now consumes its retry.** Making a rejection fail the task (see below) means
+   the retry policy can no longer tell a rejection from an infrastructure failure, because
+   Databricks cannot branch on why a task failed. `max_retries: 1` therefore costs one duplicate
+   run per rejection — seconds for a missing approval record, which is checked before any Spark
+   work, but a full run for a statistical-gate rejection, which will deterministically reject
+   again. Alerting at all was judged worth that; revisit if rejections become routine.
+8. **The alerting fix is the second defect found by running the job rather than reading it.**
+   A rejected segmentation used to report `result_state: SUCCESS`: Databricks serverless invokes
+   a `python_wheel_task` entry point in-process, inside an IPython shell, and discards the return
+   value, so the non-zero status went nowhere and `on_failure` never fired. It was invisible
+   because every earlier run either published or died on an infrastructure error — the rejection
+   path's *result state* had never been looked at, only its log output. Treat any assertion in
+   this file about what the deployed job does, as opposed to what the code says, as unverified
+   until a run demonstrates it.
 
 ## Runtime: measured, not estimated
 
@@ -144,6 +175,11 @@ Phase timings come from the job itself (`MODEL_EVALUATED ... fit_s= silhouette_s
 | **`stability`** | **889.6s** | **468.4s** | 20.7s |
 | publication | 19.2s | 12.2s | — |
 | **total run** | **1164.8s (19m25s)** | **700.6s (11m41s)** | — |
+
+A third measurement, run `62926749669841` on 2026-09-10 with MLflow logging on: 639.8s total
+(fit 93.7s, silhouette 66.5s, stability 433.4s) over 19,741 users. That is 9% under the 700.6s
+column and consistent with the ~10% variance already noted, so tracking does not measurably move
+the budget — but it is one sample, not a claim that logging is free.
 
 This was never a pipeline efficiency problem — Spark and publication together are 25s. Stability
 resampling was 76% of the run. It is not thread starvation either: locally the stability phase
@@ -168,11 +204,29 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
    `validate_business_outcome` against it, and pass the resulting five parameters. Until then the
    job can only publish probes, and probes should be withdrawn.
 2. **Resolve net-vs-gross revenue semantics** with the product owner (open issue 2).
-3. **Redeploy and exercise the scheduled path.** `main` is ahead of the deployed wheel. Deploy,
-   then let the schedule fire once with `{{job.trigger.time.iso_date}}` before trusting it.
-4. **Wire MLflow** experiment and registry configuration; the workspace now exists.
+3. **Leave the schedule PAUSED until item 1 is solved.** The substitution it depends on is now
+   verified — a run triggered with no `python_params` resolved `as_of_date=2026-09-10` from
+   `{{job.trigger.time.iso_date}}` — but the scheduled path still cannot publish, and that is
+   structural rather than a missing step: the job definition carries no approval record and
+   cannot, because approval is a per-run human artifact, not a static parameter. So every
+   scheduled run would reject, now fail, consume its retry, and email. Unpausing before a real
+   approval record exists trains you to ignore the alert that has only just started working.
+   Whoever solves item 1 has to decide how an approval reaches a *scheduled* run — a parameter
+   the operator sets before each night, or a record the job looks up for its `as_of_date`.
+4. **Register a champion.** Experiment logging is wired and exercised on the workspace — probe
+   run `04f2ce56` created the experiment, logged its candidates and champion, and put
+   `dbfs:/databricks/mlflow-tracking/1974456765616304/d61df256.../artifacts` in the manifest's
+   `artifact_uri`, which had been an empty column since it was added. That probe is withdrawn.
+   The registry path is not exercised: it needs `mlflow_registered_model` set and a run carrying
+   an approval record, so it unblocks with item 1 rather than on its own.
 5. **Add a Silver arrival timestamp** if targeted late-event correction is wanted; otherwise keep
    the current window-comparison policy and its known blind spot.
+6. **Give the logged model a signature.** MLflow warned `Model logged without a signature and
+   input example`, so nothing records what the champion expects as input, and it also warned that
+   `user-segmentation-pipeline` is not on public PyPI — loading that model elsewhere means
+   installing the wheel by hand. Inferring a signature needs the feature matrix, which
+   `tracking._log_run` is not given today, so it is a small signature change rather than a
+   one-liner.
 
 ## Useful files
 
@@ -183,7 +237,10 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 - `src/user_segmentation/databricks/delta_io.py` — the one place deciding whether a Delta
   reference is a Unity Catalog name or a path.
 - `src/user_segmentation/databricks/publish_delta.py` — governed publication and withdrawal.
-- `src/user_segmentation/databricks/job.py` — job driver, correction horizon, phase timing.
+- `src/user_segmentation/databricks/job.py` — job driver, correction horizon, phase timing, and
+  the `SystemExit` that makes a rejection fail its Databricks task.
+- `src/user_segmentation/tracking.py` — the MLflow adapter, and the two failure policies it
+  deliberately treats differently.
 - `_build/backend.py` — PEP 517 wrapper stamping the build sha into the wheel.
 - `databricks.yml`, `resources/segmentation_job.yml` — asset bundle and nightly job.
 - `tests/test_spark_parity.py` — asserts the Spark and pandas builders agree; the guard against
@@ -194,7 +251,12 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 
 - A Codex CLI session edits and commits this same working tree concurrently. Run `git status`
   and `git log` before starting and before committing; do not assume uncommitted work is yours.
+  Codex is also useful read-only: pointed at an uncommitted diff it caught a new test that
+  asserted only `exit code 2`, which the fixture would have produced anyway for an unrelated
+  reason. Give it the reasoning, not just the diff, and ask what is weaker than it looks.
 - Several defects here were found by reading diffs, not by failing tests — a passing suite is not
-  evidence that a statistical change is sound. When a change claims a cost saving, measure it on
+  evidence that a statistical change is sound, and neither is a green deploy evidence that the
+  thing deployed is the thing you built: `bundle deploy` uploaded a stale wheel for three commits
+  without a word. When a change claims a cost saving, measure it on
   the target environment: a laptop measurement of the stability budget was wrong by two orders of
   magnitude relative to the serverless driver.
