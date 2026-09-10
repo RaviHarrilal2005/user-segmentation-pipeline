@@ -74,11 +74,14 @@ def validate_business_outcome(
     approved_by: str = "offline-validation",
     approved_at: date | None = None,
     evidence_uri: str = "",
-    validation_kind: str = "measured",
+    validation_kind: str,
 ) -> BusinessValidationResult:
     """Validate post-segmentation outcomes against a spend-tier baseline.
 
-    `validation_kind` says what the outcomes were: `measured` or `synthetic`. Generated
+    `validation_kind` says what the outcomes were: `measured` or `synthetic`. It has no
+    default. A default would have to be one of them, and the wrong guess is the one that
+    claims more -- silence should not be able to assert that outcomes were observed.
+    Generated
     outcomes are constructed to separate by segment, so they approve by construction,
     and without that field the resulting record is indistinguishable in the manifest
     from one earned on observed behaviour. It reaches `segment_run_manifest` as its own
@@ -87,6 +90,15 @@ def validate_business_outcome(
     """
     if criteria is None:
         criteria = BusinessOutcomeCriteria()
+    # A precondition, checked before any work, for the same reason the job checks its
+    # approval record before starting Spark: this is readable from the arguments. It
+    # used to be validated at the point the approval was minted, which meant an invalid
+    # kind on a run that went on to be *rejected* returned a normal rejection and never
+    # mentioned it -- the error surfaced only on the path that was already going well.
+    if validation_kind not in VALIDATION_KINDS:
+        raise ValueError(
+            f"validation_kind must be one of {VALIDATION_KINDS}, got {validation_kind!r}"
+        )
     if approved_at is None:
         raise ValueError("approved_at is required for an auditable approval record")
     missing = (
@@ -192,10 +204,6 @@ def validate_business_outcome(
             "; ".join(failures), spread, spread_low, spend_auc, both_auc, lift, lift_low
         )
 
-    if validation_kind not in VALIDATION_KINDS:
-        raise ValueError(
-            f"validation_kind must be one of {VALIDATION_KINDS}, got {validation_kind!r}"
-        )
     digest = hashlib.sha256(
         f"{as_of_date}|{spread:.6f}|{lift:.6f}|{len(frame)}".encode()
     ).hexdigest()[:16]

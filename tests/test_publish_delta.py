@@ -3,6 +3,7 @@
 Each test names a crash point or a race and asserts what a campaign reader sees.
 """
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 import pandas as pd
@@ -249,3 +250,62 @@ def test_withdrawing_the_only_run_leaves_nothing_servable(spark, tmp_path):
                 "only", "snap", _provenance())
     assert withdraw_run(spark, paths, "only", "published in error") is None
     assert latest_complete_run(spark, paths) is None
+
+
+def test_a_manifest_written_before_a_column_existed_is_migrated_on_the_next_publish(
+    spark, tmp_path
+):
+    """The deployed manifest predates `business_validation_kind` by eight rows.
+
+    Every other manifest test starts from an empty path, so the table is created with
+    whatever schema this build writes and the migration branch never runs — which is
+    exactly the branch that will run against the real workspace on the next publish.
+    This builds the old shape first, then publishes into it.
+    """
+    paths = _paths(tmp_path)
+    publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                "r1", "snap1", _provenance())
+
+    # Drop the column to recreate a manifest written by the previous build.
+    legacy = (
+        spark.read.format("delta").load(paths.manifest).drop("business_validation_kind")
+    )
+    legacy.write.format("delta").mode("overwrite").option(
+        "overwriteSchema", "true"
+    ).save(paths.manifest)
+    assert "business_validation_kind" not in spark.read.format("delta").load(
+        paths.manifest
+    ).columns
+
+    publish_run(spark, _assignments(spark, "2026-02-02", ["Low", "High"]), paths,
+                "r2", "snap2", _provenance())
+
+    manifest = spark.read.format("delta").load(paths.manifest).toPandas()
+    assert "business_validation_kind" in manifest.columns
+    by_run = dict(zip(manifest.run_id, manifest.business_validation_kind))
+    assert by_run["r2"] == "synthetic"
+    # The pre-migration row reads NULL rather than being backfilled with a guess:
+    # nothing recorded what that run was validated against, and inventing an answer
+    # would be worse than the gap it leaves.
+    assert pd.isna(by_run["r1"])
+
+
+def test_publication_refuses_a_run_that_does_not_say_what_it_was_validated_against(
+    spark, tmp_path
+):
+    """`RunProvenance.build` writes an empty kind when there is no approval record.
+
+    The job never reaches publication in that state, but the invariant is claimed of
+    the manifest, so it is enforced where the manifest is written rather than only in
+    the caller that usually writes it.
+    """
+    paths = _paths(tmp_path)
+    unlabelled = replace(_provenance(), business_validation_kind="")
+    with pytest.raises(ValueError, match="business_validation_kind"):
+        publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                    "r1", "snap1", unlabelled)
+
+    invented = replace(_provenance(), business_validation_kind="measured-ish")
+    with pytest.raises(ValueError, match="business_validation_kind"):
+        publish_run(spark, _assignments(spark, "2026-02-01", ["High", "Low"]), paths,
+                    "r2", "snap2", invented)

@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
+from ..config import VALIDATION_KINDS
 from . import delta_io
 from .provenance import RunProvenance
 
@@ -78,6 +79,16 @@ def publish_run(
     so two racing jobs can both land history rows; refusing a run_id that is already
     committed keeps the manifest single-valued and makes a retry safe to issue.
     """
+    # The invariant belongs at the commit point, with the other publication refusals,
+    # rather than only in the job that usually calls this. `RunProvenance.build` writes
+    # an empty kind when there is no approval, and nothing in this module looked at it,
+    # so "every published run records what it was validated against" was true of the
+    # deployed path and not of the function that does the publishing.
+    if provenance.business_validation_kind not in VALIDATION_KINDS:
+        raise ValueError(
+            "Refusing to publish: business_validation_kind is "
+            f"{provenance.business_validation_kind!r}, expected one of {VALIDATION_KINDS}"
+        )
     if _run_already_committed(spark, paths, run_id):
         raise ValueError(f"run_id {run_id} is already committed; issue a new run_id to republish")
     if assignments.limit(1).count() == 0:

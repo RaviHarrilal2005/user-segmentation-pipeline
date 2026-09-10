@@ -14,13 +14,22 @@ withdraw path, the correction horizon, run provenance, and the deployment behavi
 Databricks are all real and all exercised. What generated data cannot demonstrate is
 causal impact, so this project does not claim any.
 
-The distinction is enforced rather than promised. Every published run records a
-`validation_kind` of either `synthetic` or `measured` in `segment_run_manifest`, the
-job will not accept an approval record without one, and the value is a closed set that
-argparse and the approval record both reject anything outside of. `synthetic` is a
-fully supported mode and the normal case here -- it is not a degraded one, and it is
-not a way of pretending. It is the pipeline saying plainly what it was validated
-against. The `measured` path is implemented and works; it simply has nothing to run on.
+The distinction is recorded rather than promised. Every run published from this point
+records a `validation_kind` of either `synthetic` or `measured` in
+`segment_run_manifest`; the job will not accept an approval record without one, the
+value is a closed set, and publication itself refuses a run that does not carry a valid
+one. `validate_business_outcome` has no default kind, because a default would have to
+be one of the two and the wrong guess is the one that claims more. `synthetic` is a
+fully supported mode and the normal case here -- not a degraded one, and not a way of
+pretending. The `measured` path is implemented and works; it simply has nothing to run
+on.
+
+Be precise about what that buys. It makes a label impossible to invent and hard to get
+wrong by accident: you cannot mistype a kind, omit one, default into the stronger claim,
+or publish without one. It does not stop someone who deliberately generates outcomes and
+passes them to the validator as `measured` -- no code can, any more than a spreadsheet
+can stop you typing numbers you made up. The guarantee is against accident and
+ambiguity, not against a determined author lying about their own project.
 
 ## Promotion contract
 
@@ -102,8 +111,10 @@ same users give the same outcomes whatever order Spark hands them over in.
 Read what it approves with care. The generated outcome is a function of `segment_label`
 and nothing else, so the validation approves **by construction** -- the reported lift
 measures that the generator used the labels, and nothing about behaviour. That is why
-`validate_synthetic_demo` declares its kind instead of accepting one: no caller can
-route generated outcomes through it into a record that reads as measured.
+`validate_synthetic_demo` declares its kind rather than accepting one, so nothing routed
+through *it* can come out labelled `measured`. `synthetic_future_outcomes` is still a
+public function whose frame can be handed to the generic validator directly; that path
+is the deliberate-misuse case above, not an accident the type system can catch.
 
 Each scheduled job also reprocesses completed dates in a seven-day correction horizon,
 then publishes its scheduled date. This admits late events without allowing a historical

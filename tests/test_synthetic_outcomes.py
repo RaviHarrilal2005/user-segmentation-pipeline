@@ -55,6 +55,7 @@ def test_measured_outcomes_are_not_labelled_synthetic():
                       "outcome_value": rng.binomial(1, np.where(labels == "A", .75, .15)),
                       "outcome_date": "2026-03-01"}),
         date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
     )
     assert result.approved, result.reason
     assert result.approval.validation_id.startswith("measured-")

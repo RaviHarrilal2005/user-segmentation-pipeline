@@ -24,6 +24,7 @@ def _frames(seed: int = 4):
 def test_approves_future_outcomes_that_beat_a_spend_tier_baseline():
     result = validate_business_outcome(
         *_frames(), date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
         evidence_uri="https://example.test/report"
     )
     assert result.approved, result.reason
@@ -38,7 +39,7 @@ def test_rejects_outcomes_in_the_feature_window():
     outcomes.loc[0, "outcome_date"] = "2026-02-01"
     with pytest.raises(ValueError, match="strictly after"):
         validate_business_outcome(
-            assignments, features, outcomes, date(2026, 2, 1), approved_at=date(2026, 3, 15)
+            assignments, features, outcomes, date(2026, 2, 1), approved_at=date(2026, 3, 15), validation_kind="measured"
         )
 
 
@@ -47,7 +48,7 @@ def test_csv_validation_uses_the_safe_parser(tmp_path):
     path = tmp_path / "outcomes.csv"
     outcomes.to_csv(path, index=False)
     result = validate_business_outcome_csv(
-        assignments, features, str(path), date(2026, 2, 1), approved_at=date(2026, 3, 15)
+        assignments, features, str(path), date(2026, 2, 1), approved_at=date(2026, 3, 15), validation_kind="measured"
     )
     assert result.approved
 
@@ -55,7 +56,7 @@ def test_csv_validation_uses_the_safe_parser(tmp_path):
     outcomes.to_csv(path, index=False)
     with pytest.raises(ValueError, match="formula"):
         validate_business_outcome_csv(
-            assignments, features, str(path), date(2026, 2, 1), approved_at=date(2026, 3, 15)
+            assignments, features, str(path), date(2026, 2, 1), approved_at=date(2026, 3, 15), validation_kind="measured"
         )
 
 
@@ -69,6 +70,7 @@ def test_partial_outcome_coverage_is_rejected_not_silently_approved():
     result = validate_business_outcome(
         assignments, features, outcomes.head(40), date(2026, 2, 1),
         approved_at=date(2026, 3, 15),
+        validation_kind="measured",
     )
     assert not result.approved
     assert "cover" in result.reason
@@ -79,6 +81,7 @@ def test_partial_outcome_coverage_is_rejected_not_silently_approved():
 def test_coverage_is_reported_on_an_approved_result():
     result = validate_business_outcome(
         *_frames(), date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
         evidence_uri="https://example.test/report",
     )
     assert result.approved and result.coverage == 1.0
@@ -109,6 +112,7 @@ def test_the_spread_interval_widens_with_the_number_of_segments_searched():
             pd.DataFrame({"user_id": users, "outcome_value": outcome,
                           "outcome_date": "2026-03-01"}),
             date(2026, 2, 1), criteria=criteria, approved_at=date(2026, 3, 15),
+            validation_kind="measured",
         )
 
     fewer, more = run(two), run(many)
@@ -125,6 +129,7 @@ def test_the_auc_lift_carries_its_own_uncertainty():
     """
     result = validate_business_outcome(
         *_frames(), date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
         evidence_uri="https://example.test/report",
     )
     assert result.auc_lift_low <= result.auc_lift
@@ -142,6 +147,7 @@ def test_noise_segments_are_not_approved():
         pd.DataFrame({"user_id": users, "outcome_value": rng.binomial(1, .4, n),
                       "outcome_date": "2026-03-01"}),
         date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
     )
     assert not result.approved and result.approval is None
 
@@ -161,6 +167,7 @@ def test_an_approval_cannot_predate_the_evidence_it_signs_off():
         validate_business_outcome(
             assignments, features, outcomes, date(2026, 2, 1),
             approved_at=date(2026, 2, 15), evidence_uri="https://example.test/report",
+            validation_kind="measured",
         )
 
 
@@ -171,6 +178,7 @@ def test_an_approval_on_the_day_the_last_outcome_lands_is_allowed():
     result = validate_business_outcome(
         assignments, features, outcomes, date(2026, 2, 1),
         approved_at=date(2026, 3, 1), evidence_uri="https://example.test/report",
+        validation_kind="measured",
     )
     assert result.approved, result.reason
 
@@ -223,3 +231,21 @@ def test_the_minted_record_carries_the_kind_as_a_field_not_just_a_prefix():
     # The prefix stays so the id remains self-describing wherever it is quoted alone,
     # but it is now a consequence of the field rather than the only record of it.
     assert result.approval.validation_id.startswith("synthetic-")
+
+
+def test_the_validation_kind_is_checked_before_any_validation_work():
+    """Ordering, not just presence.
+
+    The check used to sit where the approval was minted, after the statistics had run
+    and only on the path that was already succeeding, so an invalid kind on a run that
+    went on to be rejected produced a normal rejection and never mentioned it. Passing
+    outcomes that are also missing their required columns pins the order: the kind is
+    what surfaces, because it is readable from the arguments and the frames are not.
+    """
+    assignments, features, _ = _frames()
+    unusable = pd.DataFrame({"user_id": assignments.user_id})
+    with pytest.raises(ValueError, match="validation_kind must be one of"):
+        validate_business_outcome(
+            assignments, features, unusable, date(2026, 2, 1),
+            approved_at=date(2026, 3, 15), validation_kind="real-ish",
+        )

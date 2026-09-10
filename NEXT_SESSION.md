@@ -15,7 +15,7 @@ campaign lift, revenue impact, or observed customer behaviour — see README's o
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 106 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 109 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
@@ -236,7 +236,10 @@ structure the spend-quantile rule cannot reproduce.
    different validation run. The digest is built from `as_of_date|spread|lift|n` only, so an id
    binds the validation *result* and not the evidence that produced it — an id and an
    `evidence_uri` can come from different datasets with nothing noticing. This matters much less
-   now that the kind cannot lie, which is why it is recorded rather than fixed.
+   now that the kind cannot lie, which is why it is recorded rather than fixed. Note the limit of
+   what the closed set buys: it stops a kind being invented, omitted, mistyped, or defaulted into,
+   but nothing stops someone deliberately generating outcomes and validating them as `measured`.
+   That is a property of any such gate, and the README says so rather than implying otherwise.
 
 ## Runtime: measured, not estimated
 
