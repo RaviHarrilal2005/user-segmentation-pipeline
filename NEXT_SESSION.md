@@ -38,7 +38,7 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
 | Manifest | 8 runs: 4 complete, 4 withdrawn |
-| Deployed wheel | stamped `6392de5`; `bundle deploy` builds from the checkout, so the stamp is the source |
+| Deployed wheel | stamped `fa5ce94`; `bundle deploy` builds from the checkout, so the stamp is the source |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
 To read the deployed stamp rather than trusting the row above, export the wheel and open
@@ -52,7 +52,10 @@ python3 -c "import zipfile;print(zipfile.ZipFile('/tmp/deployed.whl').read('user
 ```
 
 A `-dirty` suffix means it was built from an uncommitted tree and is not reproducible from its
-sha alone.
+sha alone. To decide whether a stamp behind `HEAD` actually matters, run
+`git log <stamp>..HEAD --stat` and look for paths under `src/`: this file changes far more often
+than the code does, and a run of documentation commits does not need a redeploy. Anything under
+`src/` does.
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
@@ -321,9 +324,15 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 
 - A Codex CLI session edits and commits this same working tree concurrently. Run `git status`
   and `git log` before starting and before committing; do not assume uncommitted work is yours.
-  Codex is also useful read-only: pointed at an uncommitted diff it caught a new test that
-  asserted only `exit code 2`, which the fixture would have produced anyway for an unrelated
-  reason. Give it the reasoning, not just the diff, and ask what is weaker than it looks.
+- Read-only review by another agent has repeatedly earned its cost here, and the useful framing
+  is "what in this is weaker than it looks", not "review this". Codex, given a diff plus the
+  reasoning behind it, caught a test asserting only `exit code 2` that its own fixture would
+  have produced anyway. Given this file instead of code, it caught a "see the runbook" pointing
+  at a document that does not exist. A peer session found the row-order defect in
+  `synthetic_outcomes.py`. Verify what comes back before acting on it: two of those three
+  reports were right about the defect and imprecise about the cause, and the difference changed
+  the fix — the ordering bug needed a permutation test, not the larger fixture that was
+  suggested.
 - Several defects here were found by reading diffs, not by failing tests — a passing suite is not
   evidence that a statistical change is sound. Nor is a green deploy evidence that the thing
   deployed is the thing you built: `bundle deploy` uploaded a stale wheel for three commits
