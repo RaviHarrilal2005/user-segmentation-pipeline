@@ -47,7 +47,7 @@ def _git(*args: str) -> str:
 
 def _stamp() -> None:
     sha = _git("rev-parse", "--short", "HEAD")
-    if sha and _git("status", "--porcelain"):
+    if sha and _git("status", "--porcelain", "--untracked-files=no"):
         # A wheel built from a dirty tree is not reproducible from its sha alone, and
         # the manifest must say so rather than implying a clean build.
         sha += "-dirty"

@@ -6,6 +6,7 @@ from an installed wheel.  The first real Databricks run published
 environment provenance exists for -- and it said nothing.
 """
 
+import importlib.util
 import subprocess
 import sys
 import zipfile
@@ -17,6 +18,59 @@ import pytest
 from user_segmentation.databricks import provenance
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _backend_module():
+    spec = importlib.util.spec_from_file_location("build_backend", ROOT / "_build" / "backend.py")
+    assert spec and spec.loader
+    backend = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backend)
+    return backend
+
+
+def _git_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for command in (
+        ["git", "init"],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test User"],
+    ):
+        subprocess.run(command, cwd=repo, check=True, capture_output=True)
+    (repo / "tracked.py").write_text("original\n")
+    subprocess.run(["git", "add", "tracked.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def _short_sha(repo):
+    return subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_build_stamp_ignores_untracked_files(monkeypatch, tmp_path):
+    repo = _git_repo(tmp_path)
+    backend = _backend_module()
+    (repo / "untracked.py").write_text("untracked\n")
+    monkeypatch.setattr(backend, "_ROOT", repo)
+    monkeypatch.setattr(backend, "_TARGET", repo / "_build_info.py")
+    backend._stamp()
+
+    # Exact value, not merely the absence of "-dirty": `_git` swallows failures and the
+    # stamp falls back to "unknown", which would satisfy a negative assertion on its own.
+    assert f"GIT_SHA = {_short_sha(repo)!r}" in backend._TARGET.read_text()
+
+
+def test_build_stamp_still_marks_modified_tracked_files_dirty(monkeypatch, tmp_path):
+    repo = _git_repo(tmp_path)
+    backend = _backend_module()
+    (repo / "tracked.py").write_text("modified\n")
+    monkeypatch.setattr(backend, "_ROOT", repo)
+    monkeypatch.setattr(backend, "_TARGET", repo / "_build_info.py")
+    backend._stamp()
+
+    assert f"GIT_SHA = {_short_sha(repo) + '-dirty'!r}" in backend._TARGET.read_text()
 
 
 def test_git_is_preferred_so_a_stale_stamp_cannot_mask_the_working_tree(monkeypatch):
