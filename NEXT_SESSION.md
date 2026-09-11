@@ -1,6 +1,6 @@
 # Next-session handoff — User Segmentation Pipeline
 
-Last updated: 2026-09-10
+Last updated: 2026-09-11
 
 A deliberately right-sized batch segmentation reference, not a distributed ML demo. Delta/Spark
 does governed event ingestion and feature snapshots; sklearn does the ~100k-row per-user
@@ -15,7 +15,7 @@ campaign lift, revenue impact, or observed customer behaviour — see README's o
 
 ```bash
 cd ~/Projects/user-segmentation-pipeline
-JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 115 passed
+JAVA_HOME="$(brew --prefix openjdk@17)" ../.venv/bin/python -m pytest -q   # 117 passed
 ../.venv/bin/python -m ruff check .                                        # clean
 ```
 
@@ -42,8 +42,8 @@ This is the part that goes stale fastest. Verify before trusting it.
 | Compute | Serverless only. Classic job clusters are rejected outright. |
 | Source table | `silver_events`: 1,474,095 synthetic events, 20,000 users, 2026-08-10 → 2026-09-08 |
 | Serving now | `9e26b2f8-97fb-4f46-a86b-b283d23e144a`, as_of 2026-09-09, 19,814 users |
-| Manifest | 8 runs: 4 complete, 4 withdrawn. Rows predate `business_validation_kind` |
-| Deployed wheel | stamped `fa5ce94` — **three `src/` commits behind `main`**, see below |
+| Manifest | 9 runs, 14 rows: 4 complete, 5 withdrawn. Has `business_validation_kind`; the 12 rows predating it read `NULL` |
+| Deployed wheel | stamped `4aae130-dirty` — current with `src/` on `main`; the `-dirty` is untracked files only, see below |
 | Tracking | experiment `1974456765616304`, `/Users/rharrilal2023@fau.edu/user-segmentation-pipeline`; no registered model |
 
 To read the deployed stamp rather than trusting the row above, export the wheel and open
@@ -56,24 +56,26 @@ databricks workspace export \
 python3 -c "import zipfile;print(zipfile.ZipFile('/tmp/deployed.whl').read('user_segmentation/_build_info.py').decode())"
 ```
 
-A `-dirty` suffix means it was built from an uncommitted tree and is not reproducible from its
-sha alone. To decide whether a stamp behind `HEAD` actually matters, run
-`git log <stamp>..HEAD --stat` and look for paths under `src/`: this file changes far more often
-than the code does, and a run of documentation commits does not need a redeploy. Anything under
-`src/` does.
+A `-dirty` suffix means `git status --porcelain` printed anything at build time — and that
+includes **untracked** files, not only modified tracked ones. So it overstates: the current
+deployed wheel is stamped `4aae130-dirty` because `.claude/`, `.codex/`, `CLAUDE.md`,
+`AGENTS.md`, and `graphify-out/` sit untracked in this tree, while no tracked file differed and
+none of those files is packaged. Before concluding a dirty wheel shipped uncommitted code, run
+`git status --porcelain --untracked-files=no` against the build tree, or compare the wheel's
+`.py` files to `git show <sha>:src/...`. `_build/backend.py` now ignores untracked files, so
+this over-report stops with the next deploy; wheels already deployed keep the stamp they have.
+To decide whether a stamp behind `HEAD` actually matters, run `git log <stamp>..HEAD --stat` and
+look for paths under `src/`: this file changes far more often than the code does, and a run of
+documentation commits does not need a redeploy. Anything under `src/` does.
 
-**The deployed wheel is stale and it matters.** `git log fa5ce94..HEAD -- src/` returns three
-commits — the whole `validation_kind` feature and the model signature — so the workspace is
-running code that predates all of it. Redeploy before trusting anything the job does:
-
-```bash
-databricks bundle deploy -t dev
-```
-
-Two things change on the first run after that redeploy. The job now refuses to publish without
-`--validation-kind`, so any manual run needs it in the approval arguments. And the first publish
-migrates the manifest, adding `business_validation_kind` to a table whose eight existing rows
-have no value for it.
+**Redeployed 2026-09-10; the wheel is current.** `databricks bundle deploy -t dev` rebuilt from
+`4aae130`, so the `validation_kind` feature and the model signature are now what the workspace
+runs. Probe `cd8ea08c` (Databricks run `180896368824600`, as_of 2026-09-10) then exercised both
+things that changed with it: it published with the full approval record including
+`--validation-kind synthetic`, and it migrated the manifest, which gained
+`business_validation_kind` with `synthetic` on the probe's rows. It was withdrawn by one-off run
+`704763396549400`, which reported `now_serving=9e26b2f8`. Redeploy again whenever
+`git log 4aae130..HEAD -- src/` is non-empty.
 
 Bundle variables for this workspace live in `.databricks/bundle/dev/variable-overrides.json`,
 which is gitignored so no workspace-specific catalog or personal address is committed. Losing
@@ -83,12 +85,11 @@ that file is why a fresh clone fails `bundle validate`; recreate it with `catalo
 a clone without them still runs, it just records nothing. `schedule_pause` and
 `service_principal` are also bundle variables, but their defaults are right for dev.
 
-The manifest on the workspace was written before `business_validation_kind` existed, so its
-eight rows have no value for it. The next publish adds the column through the same additive
-migration the provenance columns used — schema merging is enabled only while a column this build
-writes is genuinely missing, then off again. Existing rows will read `NULL` there, which is
+`business_validation_kind` was added by probe `cd8ea08c` through the same additive migration the
+provenance columns used — schema merging is enabled only while a column this build writes is
+genuinely missing, then off again. The 12 rows written before it read `NULL` there, which is
 accurate: nothing recorded what those runs were validated against, and backfilling a guess would
-be worse than the gap.
+be worse than the gap. A withdrawal copies the run's row, so a withdrawn run keeps its kind.
 
 Withdrawn runs are runtime probes. They exist because measuring the job required publishing,
 and publication is the last step. Withdraw any probe you publish — the exact command is under
@@ -138,7 +139,8 @@ which has happened here.
 
 To take a run out of serving, the `segmentation-withdraw` entry point runs as a one-off
 `jobs/runs/submit` against the already-deployed wheel — there is no job resource for it. This
-exact call withdrew probe `04f2ce56` on 2026-09-10 and restored `9e26b2f8` to serving:
+exact call withdrew probes `04f2ce56` on 2026-09-10 and `cd8ea08c` on 2026-09-11 (UTC), each
+time restoring `9e26b2f8` to serving:
 
 ```bash
 databricks api post /api/2.2/jobs/runs/submit --json '{
@@ -211,9 +213,12 @@ structure the spend-quantile rule cannot reproduce.
 3. **Only `dev` has run, and only by hand.** The `prod` target, its service principal, and the
    `UNPAUSED` schedule are still untested, as is the MLflow *registry* path — no model has been
    registered, because that needs an approval record. Compute is Free-Edition serverless, so
-   paid-workspace behaviour is unobserved. Two things that were untested no longer are:
+   paid-workspace behaviour is unobserved. Three things that were untested no longer are:
    `{{job.trigger.time.iso_date}}` substitutes correctly (run 365529016747659 resolved
-   `as_of_date=2026-09-10`), and `mlflow` imports on the serverless driver.
+   `as_of_date=2026-09-10`), `mlflow` imports on the serverless driver, and a run carrying
+   `--validation-kind synthetic` publishes and migrates the manifest (probe `cd8ea08c`). The
+   registry path still has not run, though nothing blocks it now: a synthetic approval record
+   is an approval record.
 4. **The correction horizon is not a complete dependency detector.** It compares each candidate
    date's raw event-window multiset between the Delta version its last complete run observed and
    the current one, skipping byte-identical windows, and corrects conservatively when an old
@@ -224,8 +229,10 @@ structure the spend-quantile rule cannot reproduce.
 5. **Concurrency is tested in one JVM, not across jobs.** The append race uses threads on a shared
    Spark session, which exercises this code rather than Delta under genuinely independent drivers.
    `max_concurrent_runs: 1` is what actually prevents concurrent runs today.
-6. **Runtime margin is thin and environment-specific.** 11m41s against a 15-minute budget, with
-   ~10% run-to-run variance observed. See the runtime note below before changing the candidate
+6. **Runtime margin is thin and environment-specific.** 9m54s to 11m41s across the three
+   6-resample runs against a 15-minute budget, with ~10% run-to-run variance observed. Those are
+   job-internal times; wall-clock exceeded them by 38s to 82s in the two measurements that
+   included serverless environment start. See the runtime note below before changing the candidate
    grid, the population, or `bootstrap_runs`.
 7. **A rejected run now consumes its retry.** Making a rejection fail the task (see below) means
    the retry policy can no longer tell a rejection from an infrastructure failure, because
@@ -273,6 +280,13 @@ A third measurement, run `62926749669841` on 2026-09-10 with MLflow logging on: 
 column and consistent with the ~10% variance already noted, so tracking does not measurably move
 the budget — but it is one sample, not a claim that logging is free.
 
+A fourth, probe `cd8ea08c` (Databricks run `180896368824600`) on 2026-09-11 UTC from the
+redeployed `4aae130` wheel, also with MLflow on: 593.6s total (Spark snapshot 21.1s, handoff
+2.6s, fit 89.8s, silhouette 59.3s, stability 396.1s, publication and logging 24.2s) over 19,741
+users. Stability is 67% of it. Wall-clock including serverless environment start was 675.7s
+(677.3s for the third run), so budget comparisons need to say which clock they use; the
+figures above are the job's own `elapsed_s`.
+
 This was never a pipeline efficiency problem — Spark and publication together are 25s. Stability
 resampling was 76% of the run. It is not thread starvation either: locally the stability phase
 takes the same time at one thread as at ten. The driver runs many small fits about twenty times
@@ -292,46 +306,55 @@ removed. A larger driver removes the constraint entirely at no statistical cost.
 
 ## Where to pick up
 
-**Before anything that touches the workspace: redeploy.** The deployed wheel is three `src/`
-commits behind `main` (details in "Live workspace state"). Every item below that runs the job
-assumes this is done first.
+The deployed wheel is current as of this writing (see "Live workspace state"). Before any item
+that runs the job, check `git log 4aae130..HEAD -- src/` and redeploy if it is non-empty.
 
-1. **Get a real approval record.** Define and measure the business outcome, run
+1. **Deploy the stamp fix.** `_build/backend.py` now checks `git status --porcelain
+   --untracked-files=no`, so untracked tooling files no longer mark a build `-dirty` while a
+   modified tracked file still does. Both directions are tested against a real temporary
+   repository and assert the exact stamp rather than the absence of `-dirty`, because `_git`
+   swallows failures and an `unknown` stamp would satisfy a negative assertion; reverting the fix
+   fails the untracked-files test. The workspace still runs the `4aae130-dirty` wheel, whose code
+   is identical, so this needs a redeploy only to make the stamp honest — fold it into the next
+   deploy that item 2 needs anyway, and confirm the new stamp carries no `-dirty`.
+2. **Register a champion.** Nothing blocks this now. Experiment logging is wired and exercised on
+   the workspace — probe run `04f2ce56` created the experiment, logged its candidates and
+   champion, and put `dbfs:/databricks/mlflow-tracking/1974456765616304/d61df256.../artifacts`
+   in the manifest's `artifact_uri`, which had been an empty column since it was added. The
+   registry path needs a run carrying an approval record, and probe `cd8ea08c` showed a
+   `synthetic` one is accepted end to end, so a manual run with the approval arguments plus
+   `--mlflow-registered-model workspace.segmentation_dev.<model>` exercises it; for the scheduled
+   job the name goes in `.databricks/bundle/dev/variable-overrides.json` instead. Registration is
+   what promotes the logged champion. Label the approval record as honestly as the probes do,
+   and decide before running whether the published run is a probe to withdraw or the new
+   serving run — the registered version outlives the withdrawal either way.
+3. **Get a real approval record.** Define and measure the business outcome, run
    `validate_business_outcome` against it, and pass the resulting six parameters, including
-   `--validation-kind measured`. Until then the job can only publish probes, and probes should
-   be withdrawn. Note this item is now optional rather than blocking: `synthetic` is a supported
-   kind, so the pipeline publishes honestly without it.
+   `--validation-kind measured`. This is optional rather than blocking: `synthetic` is a
+   supported kind, so the pipeline publishes honestly without it.
    `validate_synthetic_demo` does **not** shorten this. Its outcomes are a function of
    `segment_label` and nothing else, so the AUC lift it reports measures only that the generator
-   used the labels — it approves by construction. It is worth exactly one thing: unblocking the
-   registry path in item 4, which needs *an* approval record rather than a meaningful one.
-2. **Resolve net-vs-gross revenue semantics** with the product owner (open issue 2).
-3. **Leave the schedule PAUSED until item 1 is solved.** The substitution it depends on is now
-   verified — a run triggered with no `python_params` resolved `as_of_date=2026-09-10` from
-   `{{job.trigger.time.iso_date}}` — but the scheduled path still cannot publish, and that is
-   structural rather than a missing step: the job definition carries no approval record and
-   cannot, because approval is a per-run human artifact, not a static parameter. So every
-   scheduled run would reject, now fail, consume its retry, and email. Unpausing before a real
-   approval record exists trains you to ignore the alert that has only just started working.
-   Whoever solves item 1 has to decide how an approval reaches a *scheduled* run — a parameter
-   the operator sets before each night, or a record the job looks up for its `as_of_date`.
-4. **Register a champion.** Experiment logging is wired and exercised on the workspace — probe
-   run `04f2ce56` created the experiment, logged its candidates and champion, and put
-   `dbfs:/databricks/mlflow-tracking/1974456765616304/d61df256.../artifacts` in the manifest's
-   `artifact_uri`, which had been an empty column since it was added. That probe is withdrawn.
-   The registry path is not exercised: it needs a run carrying an approval record, so it unblocks
-   with item 1 rather than on its own, plus `mlflow_registered_model` set — in
-   `.databricks/bundle/dev/variable-overrides.json` for the scheduled job, or as
-   `--mlflow-registered-model` for a manual run. Use a three-part Unity Catalog name
-   (`workspace.segmentation_dev.<model>`); registration is what promotes the logged champion.
-5. **Add a Silver arrival timestamp** if targeted late-event correction is wanted; otherwise keep
-   the current window-comparison policy and its known blind spot.
+   used the labels — it approves by construction. It is worth exactly one thing: an approval
+   record for the registry path in item 2, which needs *an* approval record rather than a
+   meaningful one.
+4. **Resolve net-vs-gross revenue semantics** with the product owner (open issue 2).
+5. **Leave the schedule PAUSED until an approval can reach a scheduled run.** The substitution it
+   depends on is verified — a run triggered with no `python_params` resolved
+   `as_of_date=2026-09-10` from `{{job.trigger.time.iso_date}}` — but the scheduled path still
+   cannot publish, and that is structural rather than a missing step: the job definition carries
+   no approval record and cannot, because approval is a per-run human artifact, not a static
+   parameter. So every scheduled run would reject, now fail, consume its retry, and email.
+   Unpausing before that is solved trains you to ignore the alert that has only just started
+   working. Someone has to decide how an approval reaches a *scheduled* run — a parameter the
+   operator sets before each night, or a record the job looks up for its `as_of_date`.
 6. **Make the champion loadable off this workspace.** The signature half of MLflow's warning is
-   done (see below); the other half is not. MLflow also warned that `user-segmentation-pipeline`
-   is not on public PyPI, so anything loading the logged champion elsewhere has to install the
-   wheel by hand. Either publish the wheel somewhere reachable or accept it and say so in the
-   model description — a signature that says what the model takes is of limited use to someone
-   who cannot import the module that defines `SignedLog1p`.
+   done (see below); the other half is not. Every run still warns that
+   `user-segmentation-pipeline` is not on public PyPI, so anything loading the logged champion
+   elsewhere has to install the wheel by hand. Either publish the wheel somewhere reachable or
+   accept it and say so in the model description — a signature that says what the model takes is
+   of limited use to someone who cannot import the module that defines `SignedLog1p`.
+7. **Add a Silver arrival timestamp** if targeted late-event correction is wanted; otherwise keep
+   the current window-comparison policy and its known blind spot.
 
 ### Done: the champion's input contract
 
