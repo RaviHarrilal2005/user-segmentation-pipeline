@@ -31,6 +31,28 @@ passes them to the validator as `measured` -- no code can, any more than a sprea
 can stop you typing numbers you made up. The guarantee is against accident and
 ambiguity, not against a determined author lying about their own project.
 
+## Data scale and runtime
+
+The dev source table holds **1,474,095 generated events from 20,000 users** (2026-08-10 to
+2026-09-08). The table is not committed to this repository.
+
+The Databricks job prints its own phase timings. Lowering `bootstrap_runs` (stability
+resamples per candidate) from 12 to 6 cut total job time from 1164.8s to 700.6s (40%).
+
+| phase | 12 resamples | 6 resamples | laptop, 6 resamples |
+|---|---|---|---|
+| Spark snapshot build | 21.1s | 12.8s | — |
+| count + `toPandas` | 1.7s | 1.8s | — |
+| candidate `fit` | 93.6s | 107.4s | 5.0s |
+| `silhouette` | 62.6s | 58.0s | 21.3s |
+| **`stability`** | **889.6s** | **468.4s** | 20.7s |
+| publication | 19.2s | 12.2s | — |
+| **total run** | **1164.8s (19m25s)** | **700.6s (11m41s)** | — |
+
+These are single runs, and run-to-run variance of about 10% has been observed. The shipped
+model did not change (KMeans, k=3; 16 of 16 candidates still cleared their gates). The cost is
+precision in the reported stability interval: 15 pairs are scored instead of 66.
+
 ## Promotion contract
 
 No candidate becomes a campaign-targetable segment merely for having a silhouette score. A candidate must pass silhouette, held-out stability, minimum- and maximum-cluster-share, and baseline gates -- the last rejecting any clustering that merely reproduces a spend-quantile cut. It then requires an approved validation result before registry promotion, recorded with the kind of outcomes it was validated against.
