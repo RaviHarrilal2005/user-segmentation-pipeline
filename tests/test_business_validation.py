@@ -249,3 +249,18 @@ def test_the_validation_kind_is_checked_before_any_validation_work():
             assignments, features, unusable, date(2026, 2, 1),
             approved_at=date(2026, 3, 15), validation_kind="real-ish",
         )
+
+
+def test_validation_uses_configured_spend_column():
+    assignments, features, outcomes = _frames()
+    result = validate_business_outcome(
+        assignments, features.rename(columns={"total_spend_usd": "total_spend_gbp"}), outcomes,
+        date(2026, 2, 1), approved_at=date(2026, 3, 15), validation_kind="measured",
+        spend_column="total_spend_gbp",
+    )
+    expected = validate_business_outcome(
+        assignments, features, outcomes, date(2026, 2, 1), approved_at=date(2026, 3, 15),
+        validation_kind="measured",
+    )
+    assert result.approved, result.reason
+    assert result.auc_lift == expected.auc_lift

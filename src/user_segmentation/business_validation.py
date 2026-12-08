@@ -75,6 +75,7 @@ def validate_business_outcome(
     approved_at: date | None = None,
     evidence_uri: str = "",
     validation_kind: str,
+    spend_column: str = "total_spend_usd",
 ) -> BusinessValidationResult:
     """Validate post-segmentation outcomes against a spend-tier baseline.
 
@@ -103,7 +104,7 @@ def validate_business_outcome(
         raise ValueError("approved_at is required for an auditable approval record")
     missing = (
         ({"user_id", "segment_label"} - set(assignments))
-        | ({"user_id", "total_spend_usd"} - set(features))
+        | ({"user_id", spend_column} - set(features))
         | ({"user_id", criteria.outcome_column, criteria.outcome_date_column} - set(outcomes))
     )
     if missing:
@@ -111,7 +112,10 @@ def validate_business_outcome(
 
     frame = (
         assignments[["user_id", "segment_label"]]
-        .merge(features[["user_id", "total_spend_usd"]], on="user_id", validate="one_to_one")
+        .merge(
+            features[["user_id", spend_column]].rename(columns={spend_column: "_spend"}),
+            on="user_id", validate="one_to_one",
+        )
         .merge(
             outcomes[["user_id", criteria.outcome_column, criteria.outcome_date_column]],
             on="user_id", validate="one_to_one",
@@ -175,7 +179,7 @@ def validate_business_outcome(
     z = float(norm.ppf(1 - 0.05 / (2 * comparisons)))
     spread_low = float(spread - z * se)
 
-    tiers = pd.qcut(frame.total_spend_usd.rank(method="first"), q=3, labels=False)
+    tiers = pd.qcut(frame["_spend"].rank(method="first"), q=3, labels=False)
     spend_x = pd.get_dummies(tiers, prefix="spend_tier", dtype=float)
     both_x = pd.concat(
         [spend_x, pd.get_dummies(frame.segment_label, prefix="segment", dtype=float)], axis=1

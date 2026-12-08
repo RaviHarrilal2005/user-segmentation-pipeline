@@ -96,6 +96,10 @@ class SegmentationConfig:
     mlflow_experiment: str | None = None
     mlflow_registered_model: str | None = None
     algorithms: tuple[str, ...] = ("kmeans", "gmm")
+    # The feature that carries money. The baseline rule, profile labels and the
+    # high-value tail all key on it, so a feature set in another currency names it
+    # here rather than renaming its column to a lie.
+    spend_column: str = "total_spend_usd"
     feature_columns: tuple[str, ...] = field(
         default=(
             "total_sessions",
