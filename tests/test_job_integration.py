@@ -1,6 +1,7 @@
 """Whole-job integration: Delta events in, governed serving table out."""
 
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -344,3 +345,90 @@ def test_a_synthetic_run_records_its_kind_in_the_manifest(monkeypatch, spark, tm
 
     manifest = spark.read.format("delta").load(paths.tables.manifest).toPandas()
     assert list(manifest.business_validation_kind) == ["synthetic"]
+
+
+def test_retail_job_publishes_with_retail_provenance(spark, tmp_path):
+    """--feature-set retail: transactions in, retail features, no bot filter, published."""
+    from test_retail import AS_OF, _two_years
+    from test_retail_spark_parity import TX_COLUMNS, TX_SCHEMA
+
+    from user_segmentation.databricks.delta_io import read
+    from user_segmentation.retail import retail_config
+
+    tx = str(tmp_path / "silver_retail_transactions")
+    spark.createDataFrame(_two_years(n_per=40)[TX_COLUMNS], TX_SCHEMA) \
+        .write.format("delta").save(tx)
+    paths = JobPaths(
+        events=tx, feature_snapshots=str(tmp_path / "retail_feature_snapshots"),
+        tables=TablePaths(history=str(tmp_path / "h"), manifest=str(tmp_path / "m"),
+                          current=str(tmp_path / "c")),
+    )
+    approval = _config().business_outcome_approval
+    config = retail_config(
+        AS_OF, feature_set="retail", k_values=(3,), bootstrap_runs=4,
+        min_cluster_share=.10, max_cluster_share=.60, min_stability_ari=.50,
+        business_outcome_approval=replace(approval, approved_at=AS_OF, validation_kind="measured"),
+    )
+    assert run_job(spark, paths, config) == 0
+    assert read_current(spark, paths.tables).count() == 120
+    manifest = read(spark, paths.tables.manifest).toPandas().iloc[0]
+    assert manifest.feature_version == "retail-1.0.0"
+    assert manifest.bot_filter_version == "not applied (retail)"
+    assert manifest.feature_columns == ",".join(config.feature_columns)
+    # The deployed entry point goes through the correction-horizon wrapper; a re-run of
+    # the same date with horizon 0 must not trip over clickstream-only window checks.
+    rerun = replace(config, correction_horizon_days=0)
+    assert run_with_correction_horizon(spark, paths, rerun) == 0
+
+
+def test_feature_set_is_a_closed_set():
+    with pytest.raises(ValueError, match="feature_set"):
+        SegmentationConfig(as_of_date=date(2026, 2, 1), feature_set="clicks")
+
+
+def test_retail_load_keeps_wall_clock_timestamps(spark, tmp_path):
+    """pandas-written parquet -> Delta, read back as TIMESTAMP_NTZ with the same wall clock."""
+    from test_retail import _history
+
+    from user_segmentation.databricks.delta_io import read
+    from user_segmentation.databricks.retail_load import load_retail
+
+    source = tmp_path / "clean.parquet"
+    _history().to_parquet(source, index=False)
+    table = str(tmp_path / "silver_retail_transactions")
+    assert load_retail(spark, str(source), table) == 8
+    loaded = read(spark, table)
+    assert loaded.schema["invoice_at"].dataType.typeName() == "timestamp_ntz"
+    late = loaded.where("invoice = 'I3'").select("invoice_at").collect()[0][0]
+    assert late == datetime(2011, 8, 31, 23, 59)  # noqa: DTZ001 -- naive on purpose: wall clock
+
+
+def test_retail_correction_horizon_compares_invoice_windows(spark, tmp_path, capsys):
+    """A reload of identical transactions is not a correction. The window check must read
+    invoice_at; reading the clickstream `timestamp` column fails, and that failure was
+    treated as "unverifiable", re-running every past date for no reason."""
+    from datetime import timedelta
+
+    from test_retail import AS_OF, _two_years
+    from test_retail_spark_parity import TX_COLUMNS, TX_SCHEMA
+
+    from user_segmentation.retail import retail_config
+
+    tx = str(tmp_path / "tx")
+    frame = spark.createDataFrame(_two_years(n_per=40)[TX_COLUMNS], TX_SCHEMA)
+    frame.write.format("delta").save(tx)
+    paths = JobPaths(events=tx, feature_snapshots=str(tmp_path / "fs"),
+                     tables=TablePaths(history=str(tmp_path / "h"),
+                                       manifest=str(tmp_path / "m"), current=str(tmp_path / "c")))
+    approval = replace(_config().business_outcome_approval, approved_at=AS_OF,
+                       validation_kind="measured")
+    config = retail_config(AS_OF, k_values=(3,), bootstrap_runs=4, min_cluster_share=.10,
+                           max_cluster_share=.60, min_stability_ari=.50,
+                           business_outcome_approval=approval, correction_horizon_days=7)
+    assert run_job(spark, paths, config) == 0
+    frame.write.format("delta").mode("overwrite").save(tx)   # new version, same rows
+    capsys.readouterr()
+    assert backfill_as_of_dates(
+        spark, paths, AS_OF + timedelta(days=1), 7, config.lookback_days, time_column="invoice_at"
+    ) == []
+    assert "CORRECTION_REQUIRED" not in capsys.readouterr().out

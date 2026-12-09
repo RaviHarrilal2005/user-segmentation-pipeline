@@ -8,6 +8,10 @@ from datetime import date
 # case. What it may never do is go unrecorded.
 VALIDATION_KINDS = ("measured", "synthetic")
 
+# Which feature contract a run builds: generated clickstream events, or real retail
+# transactions (UCI Online Retail II). A closed set for the same reason as above.
+FEATURE_SETS = ("clickstream", "retail")
+
 
 @dataclass(frozen=True)
 class BusinessOutcomeApproval:
@@ -96,6 +100,11 @@ class SegmentationConfig:
     mlflow_experiment: str | None = None
     mlflow_registered_model: str | None = None
     algorithms: tuple[str, ...] = ("kmeans", "gmm")
+    # The feature that carries money. The baseline rule, profile labels and the
+    # high-value tail all key on it, so a feature set in another currency names it
+    # here rather than renaming its column to a lie.
+    spend_column: str = "total_spend_usd"
+    feature_set: str = "clickstream"
     feature_columns: tuple[str, ...] = field(
         default=(
             "total_sessions",
@@ -106,3 +115,7 @@ class SegmentationConfig:
             "recency_days",
         )
     )
+
+    def __post_init__(self) -> None:
+        if self.feature_set not in FEATURE_SETS:
+            raise ValueError(f"feature_set must be one of {FEATURE_SETS}, got {self.feature_set!r}")

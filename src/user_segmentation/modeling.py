@@ -26,12 +26,6 @@ _ALGORITHM_CRITERION: dict[str, tuple[str, bool]] = {
     "gmm": ("bic", True),             # lower is better
 }
 
-_COUNT_COLUMNS = (
-    "total_sessions", "avg_session_duration_sec", "total_clicks",
-    "total_purchases", "recency_days",
-)
-
-
 class SignedLog1p(BaseEstimator, TransformerMixin):
     """sign(x) * log1p(|x|).
 
@@ -190,7 +184,7 @@ def _spend_quantile_baseline(spend: pd.Series, k: int) -> np.ndarray:
 
 
 def _label_profiles(
-    assignments: pd.DataFrame, features: pd.DataFrame
+    assignments: pd.DataFrame, features: pd.DataFrame, spend_column: str = "total_spend_usd"
 ) -> tuple[pd.Series, bool]:
     """Name clusters against POPULATION quantiles, not against each other.
 
@@ -199,10 +193,10 @@ def _label_profiles(
     one whole branch was unreachable.  Population thresholds are fixed, so every label
     is reachable at every k and means the same thing across runs.
     """
-    stats = assignments.join(features[["total_spend_usd", "recency_days"]]).groupby("cluster_id").agg(
-        spend=("total_spend_usd", "median"), recency=("recency_days", "median")
+    stats = assignments.join(features[[spend_column, "recency_days"]]).groupby("cluster_id").agg(
+        spend=(spend_column, "median"), recency=("recency_days", "median")
     )
-    spend_lo, spend_hi = features["total_spend_usd"].quantile([0.30, 0.70])
+    spend_lo, spend_hi = features[spend_column].quantile([0.30, 0.70])
     rec_lo, rec_hi = features["recency_days"].quantile([0.30, 0.70])
 
     def tier(value: float, low: float, high: float, names: tuple[str, str, str]) -> str:
@@ -237,8 +231,10 @@ def _validate(features: pd.DataFrame, config: SegmentationConfig) -> pd.DataFram
     if clean["user_id"].duplicated().any():
         dupes = int(clean["user_id"].duplicated().sum())
         raise ValueError(f"Feature snapshot has {dupes} duplicate user_id rows; it is not a snapshot")
-    for column in _COUNT_COLUMNS:
-        if column in clean and (clean[column] < 0).any():
+    # Every feature but spend is a count, duration or day difference; spend alone may be
+    # negative (refunds), which SignedLog1p keeps on its own side of zero.
+    for column in (c for c in config.feature_columns if c != config.spend_column):
+        if (clean[column] < 0).any():
             bad = int((clean[column] < 0).sum())
             raise ValueError(f"{column} has {bad} negative values, which is not physically possible")
     if len(clean) < max(config.k_values) * 10:
@@ -278,7 +274,7 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
             sil = float(silhouette_score(Z, labels, sample_size=sample, random_state=config.random_state))
             phase_seconds["silhouette"] += perf_counter() - mark
 
-            baseline = _spend_quantile_baseline(clean["total_spend_usd"], k)
+            baseline = _spend_quantile_baseline(clean[config.spend_column], k)
             baseline_ari = float(adjusted_rand_score(labels, baseline))
 
             failures = []
@@ -339,7 +335,7 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
     labels = getattr(model, "labels_", None)
     labels = np.asarray(labels) if labels is not None else _predict(model, Z)
     assignments = pd.DataFrame({"user_id": clean["user_id"].to_numpy(), "cluster_id": labels})
-    segment_label, degenerate = _label_profiles(assignments, clean)
+    segment_label, degenerate = _label_profiles(assignments, clean, config.spend_column)
     if degenerate:
         return SegmentationRun(
             Pipeline([("preprocess", prep), ("cluster", model)]), candidate_frame,
@@ -352,9 +348,9 @@ def train_and_select(features: pd.DataFrame, config: SegmentationConfig) -> Segm
     # Compressing spend keeps whales from dominating the geometry, which is correct
     # for clustering and wrong for targeting; the flag restores what the transform
     # deliberately flattened, without letting it distort the segmentation.
-    tail_threshold = float(clean["total_spend_usd"].quantile(config.high_value_percentile))
+    tail_threshold = float(clean[config.spend_column].quantile(config.high_value_percentile))
     assignments["high_value_tail"] = (
-        clean["total_spend_usd"].to_numpy() >= tail_threshold
+        clean[config.spend_column].to_numpy() >= tail_threshold
     )
     assignments["high_value_threshold_usd"] = tail_threshold
     assignments["model_algorithm"] = chosen.algorithm

@@ -1,0 +1,83 @@
+# Online Retail II on Databricks: load the cleaned parquet into Delta, then segment it
+# with the retail feature set. A manual, one-off run for a fixed as_of_date: the data is
+# historical and static, so there is no schedule and no correction horizon to honour.
+#
+# Before running: upload clean.parquet (from `segmentation-retail fetch`) to the volume
+# in `retail_source`, and set the four `retail_*` approval variables from the measured
+# validation (`segmentation-retail run` prints it). Without them the segment task stops
+# at argument parsing, before any Spark work: publication needs a business sign-off.
+resources:
+  jobs:
+    retail_segmentation:
+      name: "[${bundle.target}] retail segmentation (Online Retail II)"
+      max_concurrent_runs: 1
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+      tasks:
+        - task_key: load
+          environment_key: segmentation
+          python_wheel_task:
+            package_name: user_segmentation_pipeline
+            entry_point: segmentation-retail-load
+            parameters:
+              - "--source"
+              - "${var.retail_source}"
+              - "--table"
+              - "${var.catalog}.${var.schema}.silver_retail_transactions"
+        - task_key: segment
+          depends_on:
+            - task_key: load
+          environment_key: segmentation
+          python_wheel_task:
+            package_name: user_segmentation_pipeline
+            entry_point: segmentation-job
+            parameters:
+              - "--feature-set"
+              - "retail"
+              - "--events"
+              - "${var.catalog}.${var.schema}.silver_retail_transactions"
+              - "--feature-snapshots"
+              - "${var.catalog}.${var.schema}.retail_feature_snapshots"
+              - "--history"
+              - "${var.catalog}.${var.schema}.retail_segment_history"
+              - "--manifest"
+              - "${var.catalog}.${var.schema}.retail_segment_run_manifest"
+              - "--current"
+              - "${var.catalog}.${var.schema}.retail_current_segments"
+              - "--as-of-date"
+              - "${var.retail_as_of_date}"
+              - "--correction-horizon-days"
+              - "0"
+              - "--business-validation-id"
+              - "${var.retail_validation_id}"
+              - "--business-outcome-metric"
+              - "repurchase_90d"
+              - "--business-approved-by"
+              - "${var.retail_approved_by}"
+              - "--business-approved-at"
+              - "${var.retail_approved_at}"
+              - "--business-evidence-uri"
+              - "${var.retail_evidence_uri}"
+              - "--validation-kind"
+              - "measured"
+      environments:
+        - environment_key: segmentation
+          spec:
+            client: "3"
+            dependencies:
+              - ../dist/*.whl
+
+variables:
+  retail_source:
+    default: /Volumes/${var.catalog}/${var.schema}/retail/clean.parquet
+  retail_as_of_date:
+    default: "2011-08-31"
+  retail_validation_id:
+    default: ""
+  retail_approved_by:
+    default: ""
+  retail_approved_at:
+    default: ""
+  retail_evidence_uri:
+    default: ""

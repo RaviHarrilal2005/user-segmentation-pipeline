@@ -4,11 +4,19 @@ This is a governed **batch** segmentation project. It deliberately separates sca
 
 ## What this is, and what the numbers mean
 
-A reference implementation. **Every row of data in this project is generated**, and it
-has no real users: no real customer behaviour, no real revenue, no measured campaign
-lift. Nothing here should be read as evidence about anybody's business.
+The pipeline runs on two data sets, and they support different claims:
 
-That is a statement about the data, not about the engineering. Deduplication,
+- **Clickstream (generated).** The original web-events feature set. Every row is
+  generated: no real users, no real revenue, no measured campaign lift.
+- **Online Retail II (real).** About 1.07 million real invoice lines from a UK online
+  retailer, 2009 to 2011, segmented with a retail feature set and validated against what
+  those customers actually did next. See [Real data: Online Retail II](#real-data-online-retail-ii).
+
+Neither supports a causal claim: the validation is observational, so nothing here
+measures campaign lift or revenue impact.
+
+For the generated clickstream data, that is a statement about the data, not about the
+engineering. Deduplication,
 point-in-time feature snapshots, schema validation, the transactional publish-and-
 withdraw path, the correction horizon, run provenance, and the deployment behaviour on
 Databricks are all real and all exercised. What generated data cannot demonstrate is
@@ -20,9 +28,8 @@ records a `validation_kind` of either `synthetic` or `measured` in
 value is a closed set, and publication itself refuses a run that does not carry a valid
 one. `validate_business_outcome` has no default kind, because a default would have to
 be one of the two and the wrong guess is the one that claims more. `synthetic` is a
-fully supported mode and the normal case here -- not a degraded one, and not a way of
-pretending. The `measured` path is implemented and works; it simply has nothing to run
-on.
+fully supported mode and the normal case for the clickstream data -- not a degraded one,
+and not a way of pretending. The `measured` path runs on the Online Retail II data below.
 
 Be precise about what that buys. It makes a label impossible to invent and hard to get
 wrong by accident: you cannot mistype a kind, omit one, default into the stronger claim,
@@ -52,6 +59,69 @@ resamples per candidate) from 12 to 6 cut total job time from 1164.8s to 700.6s 
 These are single runs, and run-to-run variance of about 10% has been observed. The shipped
 model did not change (KMeans, k=3; 16 of 16 candidates still cleared their gates). The cost is
 precision in the reported stability interval: 15 pairs are scored instead of 66.
+
+## Real data: Online Retail II
+
+[Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii) holds every
+invoice line from a UK online gift retailer between 2009-12-01 and 2011-12-09. It has no
+sessions or clicks, so it has its own feature set (`retail.py`, version 1.0.0) instead of
+being forced into the clickstream one. Model selection, gates and publication are shared.
+
+```bash
+.venv/bin/python -m pip install -e '.[retail]'
+segmentation-retail fetch --zip online_retail_ii.zip --out data/online_retail_ii
+segmentation-retail run --clean data/online_retail_ii/clean.parquet --as-of-date 2011-08-31 --output retail-run
+```
+
+**Cleaning.** Each rule sees only what the previous one kept, and every drop is counted in
+`clean_audit.json`:
+
+| step | rows |
+|---|---:|
+| raw invoice lines | 1,067,371 |
+| exact duplicate lines | -34,335 |
+| no customer id | -235,151 |
+| cancellations (invoice `C...`) | -18,390 |
+| non-product lines (postage, fees, adjustments, vouchers) | -2,856 |
+| non-positive quantity or price | -60 |
+| **kept** | **776,579 lines, 5,852 customers** |
+
+**Features.** One row per customer who bought in the 365 days up to `as_of_date`:
+recency, invoice count, spend (GBP), average basket, distinct products, and tenure (from
+the first purchase at any earlier date). Nothing after `as_of_date` is read. The Spark
+builder is held to the pandas one by `tests/test_retail_spark_parity.py`.
+
+**Result, as of 2011-08-31.** 4,324 customers. 7 of 16 candidates cleared the statistical
+gates, and KMeans with k=3 won (silhouette 0.32, held-out stability ARI 0.75, agreement
+with a plain spend cut 0.37):
+
+| segment | customers | median spend (GBP) | median invoices | median recency (days) | median tenure (days) | bought again within 90 days |
+|---|---:|---:|---:|---:|---:|---:|
+| High-spend / Active | 1,538 | 2,097 | 6 | 37 | 548 | 76.5% |
+| Mid-spend / Active | 433 | 355 | 1 | 36 | 64 | 50.6% |
+| Mid-spend / Dormant | 2,353 | 368 | 1 | 234 | 381 | 31.7% |
+
+**Measured validation.** The outcome is whether each customer bought again between
+2011-09-01 and 2011-11-29, taken from the same data after the cutoff. Coverage was 100%.
+Repurchase rates differ by 44.7 points between segments (lower bound 41.3 after the
+multiple-comparison correction). Adding segments to spend tiers lifts the 5-fold AUC from
+0.716 to 0.742 (lift 0.026, lower bound 0.017), so the segments carry information spend
+alone does not. Both gates passed, so `validation_kind` is `measured`. This is
+observational: it shows the segments separate future behaviour, not that targeting them
+causes anything.
+
+The local run takes about 35 seconds on a laptop (fit 6s, stability 23s, silhouette 3s).
+On Databricks, `resources/retail_job.yml` loads the parquet into
+`silver_retail_transactions` and publishes to separate `retail_*` tables, gated on the
+same sign-off as the clickstream job. The first serverless run (2026-12-08, code
+`338d499`) loaded 776,579 rows, built the same 4,324-customer snapshot as the local run,
+and published in 87s of task time (stability resampling 48s); the whole job, including
+serverless start-up, took about 3 minutes. Its approval record cites
+`docs/evidence/retail-2011-08-31-validation.json`. In retail tables, `high_value_threshold_usd` holds
+GBP; the column keeps its name so the shared publication schema does not fork.
+
+Data: Chen, D. (2012). *Online Retail II* [Dataset]. UCI Machine Learning Repository.
+https://doi.org/10.24432/C5CG6D. Licensed CC BY 4.0. The data is not committed here.
 
 ## Promotion contract
 

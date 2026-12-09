@@ -220,3 +220,15 @@ def test_the_input_example_does_not_depend_on_row_order():
         train_and_select(frame, _config()).input_example,
         train_and_select(shuffled, _config()).input_example,
     )
+
+
+def test_train_and_select_uses_configured_spend_column():
+    """A feature set whose spend column has another name (retail: GBP) must model the same."""
+    baseline = train_and_select(_archetypes(), _config())
+    renamed = _archetypes().rename(columns={"total_spend_usd": "spend_x"})
+    columns = tuple("spend_x" if c == "total_spend_usd" else c for c in _config().feature_columns)
+    result = train_and_select(renamed, _config(feature_columns=columns, spend_column="spend_x"))
+    assert result.production_eligible, result.rejection_reason
+    assert result.assignments.model_algorithm.iloc[0] == baseline.assignments.model_algorithm.iloc[0]
+    assert result.assignments.model_k.iloc[0] == baseline.assignments.model_k.iloc[0]
+    assert list(result.assignments.segment_label) == list(baseline.assignments.segment_label)
