@@ -1,0 +1,256 @@
+{
+  "what": "Measured business validation for the Online Retail II segmentation. Aggregates only: no customer rows.",
+  "dataset": {
+    "name": "UCI Online Retail II",
+    "doi": "10.24432/C5CG6D",
+    "license": "CC BY 4.0",
+    "source_url": "https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip",
+    "zip_sha256": "572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb"
+  },
+  "cleaning_audit": {
+    "rows_in": 1067371,
+    "duplicate_lines": 34335,
+    "no_customer_id": 235151,
+    "cancellations": 18390,
+    "non_product_lines": 2856,
+    "non_positive_quantity_or_price": 60,
+    "rows_out": 776579,
+    "customers_out": 5852
+  },
+  "as_of_date": "2011-08-31",
+  "lookback_days": 365,
+  "horizon_days": 90,
+  "outcome": "bought again between 2011-09-01 and 2011-11-29 (1/0)",
+  "feature_version": "1.0.0",
+  "population": 4324,
+  "model": {
+    "eligible": true,
+    "rejection_reason": null,
+    "algorithm": "kmeans",
+    "k": 3
+  },
+  "segments": {
+    "High-spend / Active": {
+      "recency_days": 37.0,
+      "frequency_invoices": 6.0,
+      "total_spend_gbp": 2097.13,
+      "avg_basket_gbp": 366.241,
+      "distinct_products": 88.0,
+      "tenure_days": 547.5,
+      "customers": 1538,
+      "repurchase_rate": 0.765
+    },
+    "Mid-spend / Active": {
+      "recency_days": 36.0,
+      "frequency_invoices": 1.0,
+      "total_spend_gbp": 354.57,
+      "avg_basket_gbp": 247.44,
+      "distinct_products": 22.0,
+      "tenure_days": 64.0,
+      "customers": 433,
+      "repurchase_rate": 0.506
+    },
+    "Mid-spend / Dormant": {
+      "recency_days": 234.0,
+      "frequency_invoices": 1.0,
+      "total_spend_gbp": 367.8,
+      "avg_basket_gbp": 235.41,
+      "distinct_products": 21.0,
+      "tenure_days": 381.0,
+      "customers": 2353,
+      "repurchase_rate": 0.317
+    }
+  },
+  "candidates": [
+    {
+      "algorithm": "kmeans",
+      "k": 3,
+      "silhouette": 0.31837238662997175,
+      "stability_ari": 0.7473905484048464,
+      "ari_vs_spend_quantile": 0.37023121345824184,
+      "smallest_cluster_share": 0.10013876040703053,
+      "largest_cluster_share": 0.5441720629047179,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 4,
+      "silhouette": 0.24729594541035443,
+      "stability_ari": 0.9025941097544394,
+      "ari_vs_spend_quantile": 0.36860777840908554,
+      "smallest_cluster_share": 0.08649398704902868,
+      "largest_cluster_share": 0.3744218316373728,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 5,
+      "silhouette": 0.22025337565400555,
+      "stability_ari": 0.831356021162195,
+      "ari_vs_spend_quantile": 0.3090848008639932,
+      "smallest_cluster_share": 0.07932469935245143,
+      "largest_cluster_share": 0.3066604995374653,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 6,
+      "silhouette": 0.2182725857550665,
+      "stability_ari": 0.8689407152355727,
+      "ari_vs_spend_quantile": 0.3004394460071011,
+      "smallest_cluster_share": 0.07816836262719704,
+      "largest_cluster_share": 0.30365402405180386,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 7,
+      "silhouette": 0.19919496770286535,
+      "stability_ari": 0.5965084416292072,
+      "ari_vs_spend_quantile": 0.2799804297761899,
+      "smallest_cluster_share": 0.0742368177613321,
+      "largest_cluster_share": 0.23381128584643848,
+      "passed_statistical_gates": false,
+      "gate_failures": "stability_ari 0.597 < 0.6"
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 8,
+      "silhouette": 0.19898176402008458,
+      "stability_ari": 0.7482742981913658,
+      "ari_vs_spend_quantile": 0.2671723999165503,
+      "smallest_cluster_share": 0.07030527289546716,
+      "largest_cluster_share": 0.2247918593894542,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 9,
+      "silhouette": 0.19939562692385854,
+      "stability_ari": 0.786496743143923,
+      "ari_vs_spend_quantile": 0.255306065864051,
+      "smallest_cluster_share": 0.02312673450508788,
+      "largest_cluster_share": 0.21669750231267346,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "kmeans",
+      "k": 10,
+      "silhouette": 0.1882606322219912,
+      "stability_ari": 0.6424316194113352,
+      "ari_vs_spend_quantile": 0.22272896383257332,
+      "smallest_cluster_share": 0.02335800185013876,
+      "largest_cluster_share": 0.18755781683626271,
+      "passed_statistical_gates": true,
+      "gate_failures": ""
+    },
+    {
+      "algorithm": "gmm",
+      "k": 3,
+      "silhouette": 0.07790818206967372,
+      "stability_ari": 0.6558195825413239,
+      "ari_vs_spend_quantile": 0.3234911635538454,
+      "smallest_cluster_share": 0.12164662349676225,
+      "largest_cluster_share": 0.5559666975023126,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.078 < 0.1"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 4,
+      "silhouette": 0.08063338282317359,
+      "stability_ari": 0.9406813298689051,
+      "ari_vs_spend_quantile": 0.23945081567865797,
+      "smallest_cluster_share": 0.20074005550416282,
+      "largest_cluster_share": 0.32678075855689176,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.081 < 0.1"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 5,
+      "silhouette": 0.0659949113699079,
+      "stability_ari": 0.826270943993174,
+      "ari_vs_spend_quantile": 0.20477114151448936,
+      "smallest_cluster_share": 0.13552266419981499,
+      "largest_cluster_share": 0.2948658649398705,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.066 < 0.1"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 6,
+      "silhouette": 0.03821764572978713,
+      "stability_ari": 0.7308152617882944,
+      "ari_vs_spend_quantile": 0.18757809868273453,
+      "smallest_cluster_share": 0.05504162812210916,
+      "largest_cluster_share": 0.2948658649398705,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.038 < 0.1"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 7,
+      "silhouette": 0.0400605789020554,
+      "stability_ari": 0.8802540112726144,
+      "ari_vs_spend_quantile": 0.1680085820240117,
+      "smallest_cluster_share": 0.004856614246068455,
+      "largest_cluster_share": 0.2294172062904718,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.040 < 0.1; smallest cluster 0.005 < 0.01"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 8,
+      "silhouette": 0.027951227764971928,
+      "stability_ari": 0.8248789426778561,
+      "ari_vs_spend_quantile": 0.15351449278426352,
+      "smallest_cluster_share": 0.009250693802035153,
+      "largest_cluster_share": 0.2294172062904718,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.028 < 0.1; smallest cluster 0.009 < 0.01"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 9,
+      "silhouette": 0.002319405913023064,
+      "stability_ari": 0.8509399127245583,
+      "ari_vs_spend_quantile": 0.1451456399206122,
+      "smallest_cluster_share": 0.002312673450508788,
+      "largest_cluster_share": 0.2294172062904718,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.002 < 0.1; smallest cluster 0.002 < 0.01"
+    },
+    {
+      "algorithm": "gmm",
+      "k": 10,
+      "silhouette": 0.010002859130427325,
+      "stability_ari": 0.8213438848769588,
+      "ari_vs_spend_quantile": 0.13405666378008724,
+      "smallest_cluster_share": 0.003469010175763182,
+      "largest_cluster_share": 0.2294172062904718,
+      "passed_statistical_gates": false,
+      "gate_failures": "silhouette 0.010 < 0.1; smallest cluster 0.003 < 0.01"
+    }
+  ],
+  "validation": {
+    "kind": "measured",
+    "approved": true,
+    "reason": null,
+    "outcome_rate_spread": 0.4471623254932281,
+    "spread_low": 0.4125443616507944,
+    "spend_auc": 0.7160822489313878,
+    "segment_plus_spend_auc": 0.7418400605999247,
+    "auc_lift": 0.025757811668536856,
+    "auc_lift_low": 0.017213433239330972,
+    "users": 4324,
+    "coverage": 1.0,
+    "validation_id": "measured-e118b58c458a2a57"
+  }
+}
