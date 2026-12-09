@@ -401,3 +401,34 @@ def test_retail_load_keeps_wall_clock_timestamps(spark, tmp_path):
     assert loaded.schema["invoice_at"].dataType.typeName() == "timestamp_ntz"
     late = loaded.where("invoice = 'I3'").select("invoice_at").collect()[0][0]
     assert late == datetime(2011, 8, 31, 23, 59)  # noqa: DTZ001 -- naive on purpose: wall clock
+
+
+def test_retail_correction_horizon_compares_invoice_windows(spark, tmp_path, capsys):
+    """A reload of identical transactions is not a correction. The window check must read
+    invoice_at; reading the clickstream `timestamp` column fails, and that failure was
+    treated as "unverifiable", re-running every past date for no reason."""
+    from datetime import timedelta
+
+    from test_retail import AS_OF, _two_years
+    from test_retail_spark_parity import TX_COLUMNS, TX_SCHEMA
+
+    from user_segmentation.retail import retail_config
+
+    tx = str(tmp_path / "tx")
+    frame = spark.createDataFrame(_two_years(n_per=40)[TX_COLUMNS], TX_SCHEMA)
+    frame.write.format("delta").save(tx)
+    paths = JobPaths(events=tx, feature_snapshots=str(tmp_path / "fs"),
+                     tables=TablePaths(history=str(tmp_path / "h"),
+                                       manifest=str(tmp_path / "m"), current=str(tmp_path / "c")))
+    approval = replace(_config().business_outcome_approval, approved_at=AS_OF,
+                       validation_kind="measured")
+    config = retail_config(AS_OF, k_values=(3,), bootstrap_runs=4, min_cluster_share=.10,
+                           max_cluster_share=.60, min_stability_ari=.50,
+                           business_outcome_approval=approval, correction_horizon_days=7)
+    assert run_job(spark, paths, config) == 0
+    frame.write.format("delta").mode("overwrite").save(tx)   # new version, same rows
+    capsys.readouterr()
+    assert backfill_as_of_dates(
+        spark, paths, AS_OF + timedelta(days=1), 7, config.lookback_days, time_column="invoice_at"
+    ) == []
+    assert "CORRECTION_REQUIRED" not in capsys.readouterr().out

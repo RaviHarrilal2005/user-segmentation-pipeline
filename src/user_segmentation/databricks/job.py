@@ -219,6 +219,7 @@ def _window_changed(
     current_version: int,
     as_of_date: date,
     lookback_days: int,
+    time_column: str = "timestamp",
 ) -> bool:
     """Whether the raw event multiset in a feature window differs between versions.
 
@@ -233,11 +234,12 @@ def _window_changed(
     end = as_of_date + timedelta(days=1)
     start = end - timedelta(days=lookback_days)
     try:
+        when = F.col(time_column)
         prior_window = delta_io.read(spark, events, version=prior_version).where(
-            (F.col("timestamp") >= F.lit(start)) & (F.col("timestamp") < F.lit(end))
+            (when >= F.lit(start)) & (when < F.lit(end))
         )
         current_window = delta_io.read(spark, events, version=current_version).where(
-            (F.col("timestamp") >= F.lit(start)) & (F.col("timestamp") < F.lit(end))
+            (when >= F.lit(start)) & (when < F.lit(end))
         )
         return (
             prior_window.exceptAll(current_window).limit(1).count() > 0
@@ -289,6 +291,7 @@ def backfill_as_of_dates(
     as_of_date: date,
     correction_horizon_days: int,
     lookback_days: int = 30,
+    time_column: str = "timestamp",
 ) -> list[date]:
     """Completed dates eligible for correction, in oldest-first order.
 
@@ -308,7 +311,8 @@ def backfill_as_of_dates(
         spark, paths, as_of_date, correction_horizon_days
     ):
         if prior_version is None or _window_changed(
-            spark, paths.events, prior_version, current_version, prior_date, lookback_days
+            spark, paths.events, prior_version, current_version, prior_date, lookback_days,
+            time_column,
         ):
             dates.append(prior_date)
         else:
@@ -328,8 +332,12 @@ def run_with_correction_horizon(
     serving selector independently orders by `as_of_date`, so an interrupted or
     manually-run older backfill can never replace a newer serving cohort.
     """
+    # Retail windows are read on invoice_at; the clickstream column does not exist there,
+    # and a failed read counts as "unverifiable", which would re-run every past date.
+    time_column = "invoice_at" if config.feature_set == "retail" else "timestamp"
     for prior_date in backfill_as_of_dates(
-        spark, paths, config.as_of_date, config.correction_horizon_days, config.lookback_days
+        spark, paths, config.as_of_date, config.correction_horizon_days, config.lookback_days,
+        time_column,
     ):
         status = run_job(spark, paths, replace(config, as_of_date=prior_date))
         if status == 2:
