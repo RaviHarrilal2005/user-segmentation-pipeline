@@ -113,7 +113,11 @@ causes anything.
 The local run takes about 35 seconds on a laptop (fit 6s, stability 23s, silhouette 3s).
 On Databricks, `resources/retail_job.yml` loads the parquet into
 `silver_retail_transactions` and publishes to separate `retail_*` tables, gated on the
-same sign-off as the clickstream job. In retail tables, `high_value_threshold_usd` holds
+same sign-off as the clickstream job. The first serverless run (2026-12-08, code
+`338d499`) loaded 776,579 rows, built the same 4,324-customer snapshot as the local run,
+and published in 87s of task time (stability resampling 48s); the whole job, including
+serverless start-up, took about 3 minutes. Its approval record cites
+`docs/evidence/retail-2011-08-31-validation.json`. In retail tables, `high_value_threshold_usd` holds
 GBP; the column keeps its name so the shared publication schema does not fork.
 
 Data: Chen, D. (2012). *Online Retail II* [Dataset]. UCI Machine Learning Repository.
