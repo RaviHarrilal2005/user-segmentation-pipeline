@@ -21,10 +21,12 @@ from pyspark.sql import functions as F
 from .. import tracking
 from ..config import VALIDATION_KINDS, BusinessOutcomeApproval, SegmentationConfig
 from ..modeling import train_and_select
+from ..retail import RETAIL_FEATURE_VERSION, retail_config
 from . import delta_io
 from .features_spark import build_user_features_spark, filter_bot_traffic
 from .provenance import RunProvenance
 from .publish_delta import TablePaths, publish_run
+from .retail_spark import build_retail_features_spark, validate_retail_silver_schema
 from .schema import FEATURE_VERSION, feature_snapshot_id, validate_silver_event_schema
 
 # Above this the single-node assumption stops holding and the design needs revisiting,
@@ -74,23 +76,32 @@ def build_snapshot(
     run overwrites its own partition rather than forking history.
     """
     version = delta_io.latest_version(spark, paths.events)
-    snapshot_id = feature_snapshot_id(config.as_of_date, config.lookback_days, version)
-
     events = delta_io.read(spark, paths.events, version=version)
-    validate_silver_event_schema(events)
-    kept = filter_bot_traffic(events)
-    # Deliberately not cached: serverless compute rejects PERSIST TABLE
-    # ([NOT_SUPPORTED_WITH_SERVERLESS]), so `.cache()` fails on the deployed job.
-    # Each side is collapsed into one aggregation instead, which costs one extra
-    # evaluation of the bot filter but runs on both classic and serverless compute.
-    _counts = F.count("*").alias("events"), F.countDistinct("user_id").alias("users")
-    before = events.select(*_counts).collect()[0]
-    after = kept.select(*_counts).collect()[0]
-    audit = BotFilterAudit(
-        events_excluded=before["events"] - after["events"],
-        users_excluded=before["users"] - after["users"],
-    )
-    features = build_user_features_spark(kept, config.as_of_date, config.lookback_days)
+    if config.feature_set == "retail":
+        snapshot_id = feature_snapshot_id(
+            config.as_of_date, config.lookback_days, version,
+            feature_version=f"retail-{RETAIL_FEATURE_VERSION}",
+        )
+        validate_retail_silver_schema(events)
+        # No bot rule: it judges sessions, and a purchase ledger has none.
+        audit = BotFilterAudit(events_excluded=0, users_excluded=0)
+        features = build_retail_features_spark(events, config.as_of_date, config.lookback_days)
+    else:
+        snapshot_id = feature_snapshot_id(config.as_of_date, config.lookback_days, version)
+        validate_silver_event_schema(events)
+        kept = filter_bot_traffic(events)
+        # Deliberately not cached: serverless compute rejects PERSIST TABLE
+        # ([NOT_SUPPORTED_WITH_SERVERLESS]), so `.cache()` fails on the deployed job.
+        # Each side is collapsed into one aggregation instead, which costs one extra
+        # evaluation of the bot filter but runs on both classic and serverless compute.
+        _counts = F.count("*").alias("events"), F.countDistinct("user_id").alias("users")
+        before = events.select(*_counts).collect()[0]
+        after = kept.select(*_counts).collect()[0]
+        audit = BotFilterAudit(
+            events_excluded=before["events"] - after["events"],
+            users_excluded=before["users"] - after["users"],
+        )
+        features = build_user_features_spark(kept, config.as_of_date, config.lookback_days)
     delta_io.write(
         features.withColumn("feature_snapshot_id", F.lit(snapshot_id))
         .write.format("delta").mode("overwrite")
@@ -342,7 +353,15 @@ def main() -> int:
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--current", required=True)
     parser.add_argument("--as-of-date", type=date.fromisoformat, required=True)
-    parser.add_argument("--lookback-days", type=int, default=30)
+    parser.add_argument(
+        "--feature-set", choices=("clickstream", "retail"), default="clickstream",
+        help="clickstream: generated events in --events. retail: Online Retail II "
+             "transactions in --events, modeled with the retail feature set.",
+    )
+    parser.add_argument(
+        "--lookback-days", type=int,
+        help="Feature window. Defaults to 30 for clickstream and 365 for retail.",
+    )
     parser.add_argument("--correction-horizon-days", type=int, default=7)
     parser.add_argument("--business-validation-id")
     parser.add_argument("--business-outcome-metric")
@@ -404,9 +423,11 @@ def main() -> int:
         # do what it was configured to do should say so while it is still cheap.
         tracking.require_mlflow()
 
-    config = SegmentationConfig(
+    make_config = retail_config if args.feature_set == "retail" else SegmentationConfig
+    lookback = {"lookback_days": args.lookback_days} if args.lookback_days else {}
+    config = make_config(
         as_of_date=args.as_of_date,
-        lookback_days=args.lookback_days,
+        **lookback,
         correction_horizon_days=args.correction_horizon_days,
         business_outcome_approval=approval,
         mlflow_experiment=args.mlflow_experiment,

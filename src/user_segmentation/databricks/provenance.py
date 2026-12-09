@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..config import SegmentationConfig
+from ..retail import RETAIL_FEATURE_VERSION
 from .features_spark import BOT_POLICY_VERSION
 from .schema import EVENT_SCHEMA_VERSION, FEATURE_VERSION
 
@@ -113,14 +114,16 @@ class RunProvenance:
         artifact_uri: str = "",
     ) -> "RunProvenance":
         approval = config.business_outcome_approval
+        retail = config.feature_set == "retail"
         return cls(
             source_table=source_table,
             source_delta_version=source_delta_version,
             event_schema_version=EVENT_SCHEMA_VERSION,
-            feature_version=FEATURE_VERSION,
+            feature_version=f"retail-{RETAIL_FEATURE_VERSION}" if retail else FEATURE_VERSION,
             lookback_days=config.lookback_days,
             feature_columns=",".join(config.feature_columns),
-            bot_filter_version=BOT_POLICY_VERSION,
+            # A purchase ledger has no sessions for the bot rule to judge.
+            bot_filter_version="not applied (retail)" if retail else BOT_POLICY_VERSION,
             events_excluded_by_bot_filter=events_excluded,
             users_excluded_by_bot_filter=users_excluded,
             code_version=code_version(),

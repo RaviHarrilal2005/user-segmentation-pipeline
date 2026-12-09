@@ -19,6 +19,7 @@ segmentation-local = "user_segmentation.run:main"
 segmentation-job = "user_segmentation.databricks.job:main"
 segmentation-withdraw = "user_segmentation.databricks.withdraw:main"
 segmentation-retail = "user_segmentation.retail_cli:main"
+segmentation-retail-load = "user_segmentation.databricks.retail_load:main"
 
 [project.optional-dependencies]
 tracking = ["mlflow>=2.14"]

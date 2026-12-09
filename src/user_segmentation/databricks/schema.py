@@ -81,7 +81,8 @@ def validate_silver_event_schema(events: DataFrame) -> None:
 
 
 def feature_snapshot_id(
-    as_of_date: date, lookback_days: int, source_delta_version: int | None
+    as_of_date: date, lookback_days: int, source_delta_version: int | None,
+    feature_version: str = FEATURE_VERSION,
 ) -> str:
     """Deterministic snapshot identity.
 
@@ -96,6 +97,6 @@ def feature_snapshot_id(
         )
     payload = "|".join([
         as_of_date.isoformat(), str(lookback_days),
-        EVENT_SCHEMA_VERSION, FEATURE_VERSION, str(source_delta_version),
+        EVENT_SCHEMA_VERSION, feature_version, str(source_delta_version),
     ])
     return hashlib.sha256(payload.encode()).hexdigest()[:32]

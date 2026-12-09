@@ -145,6 +145,7 @@ def retail_config(as_of_date: date, **overrides) -> SegmentationConfig:
         "lookback_days": 365,
         "feature_columns": RETAIL_MODEL_FEATURES,
         "spend_column": "total_spend_gbp",
+        "feature_set": "retail",
         **overrides,
     }
     return SegmentationConfig(as_of_date=as_of_date, **settings)
