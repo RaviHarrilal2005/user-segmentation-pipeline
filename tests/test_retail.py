@@ -139,3 +139,35 @@ def test_retail_config_columns():
         "recency_days", "frequency_invoices", "total_spend_gbp", "avg_basket_gbp",
         "distinct_products", "tenure_days",
     )
+
+
+def _two_years(n_per: int = 150, seed: int = 3) -> pd.DataFrame:
+    """Three generated archetypes over the dataset's real date range: loyal, occasional,
+    and lapsed customers who stopped buying in 2010."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    specs = {"loyal": (20, 300.0, "2010-01-04", "2011-12-09"),
+             "occasional": (90, 60.0, "2010-01-04", "2011-12-09"),
+             "lapsed": (30, 40.0, "2010-09-01", "2010-12-20")}
+    for name, (gap, basket, first, last) in specs.items():
+        for i in range(n_per):
+            when = pd.Timestamp(first) + pd.Timedelta(days=int(rng.integers(0, gap)))
+            n = 0
+            while when <= pd.Timestamp(last):
+                for p in range(int(rng.integers(1, 6))):
+                    rows.append((f"{name}-{i}", f"{name}-{i}-{n}", f"P{rng.integers(0, 400)}",
+                                 1, basket / 3 * rng.lognormal(0, .3), when))
+                n += 1
+                when += pd.Timedelta(days=max(1, int(gap * rng.lognormal(0, .4))))
+    return _tx(rows)
+
+
+def test_run_end_to_end_on_small_frame(tmp_path):
+    from user_segmentation.retail_cli import run_retail
+
+    summary = run_retail(_two_years(), AS_OF, tmp_path, approved_at=date(2026, 12, 8),
+                         k_values=(3,), bootstrap_runs=2)
+    assert (tmp_path / "summary.json").exists()
+    assert summary["population"] == 450
+    assert summary["validation"]["kind"] == "measured"
+    assert summary["validation"]["coverage"] == 1.0

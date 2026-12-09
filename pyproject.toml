@@ -18,9 +18,12 @@ dependencies = [
 segmentation-local = "user_segmentation.run:main"
 segmentation-job = "user_segmentation.databricks.job:main"
 segmentation-withdraw = "user_segmentation.databricks.withdraw:main"
+segmentation-retail = "user_segmentation.retail_cli:main"
 
 [project.optional-dependencies]
 tracking = ["mlflow>=2.14"]
+# Only `segmentation-retail fetch` reads the UCI workbook.
+retail = ["openpyxl>=3.1"]
 # Only the Spark/Delta layer needs these; the modelling package does not.
 # setuptools<82 supplies the distutils shim pyspark 3.5 still imports on Python 3.12+.
 spark = ["pyspark>=3.5,<4", "delta-spark>=3.2,<4", "setuptools<82"]
