@@ -67,6 +67,8 @@ invoice line from a UK online gift retailer between 2009-12-01 and 2011-12-09. I
 sessions or clicks, so it has its own feature set (`retail.py`, version 1.0.0) instead of
 being forced into the clickstream one. Model selection, gates and publication are shared.
 
+![Cleaning, segmenting and validating Online Retail II in the terminal](docs/demo/retail-demo.gif)
+
 ```bash
 .venv/bin/python -m pip install -e '.[retail]'
 segmentation-retail fetch --zip online_retail_ii.zip --out data/online_retail_ii
